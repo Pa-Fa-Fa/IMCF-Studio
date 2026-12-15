@@ -1,0 +1,13 @@
+[MESH]|initial|2728|5256
+[DIAG]|initial|2|1|1.34788e-15|1|5256
+[DIAG]|initial|1.5|6|6.91134e-15|1|5256
+[DIAG]|initial|1.25|6|6.31593e-12|1|5256
+[DIAG]|initial|1.15|5|9.6494e-17|1|5256
+[DIAG]|initial|1.1|5|2.05722e-12|1|5256
+[TIME]|initial|11.776
+[ERR]|initial|0.0525432
+[MESH]|adapt_1|3972|7669
+[DIAG]|adapt_1|1.1|5|7.75241e-14|1|7669
+[TIME]|adapt_1|2.561
+[ERR]|final|0.00701145
+[DONE]|1.1|3972|7669|14.453

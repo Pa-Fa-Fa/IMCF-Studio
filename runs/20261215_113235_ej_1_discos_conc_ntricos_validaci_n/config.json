@@ -1,0 +1,116 @@
+{
+  "name": "Ej. 1: Discos concéntricos (validación)",
+  "omega": {
+    "kind": "rectangle",
+    "cx": 0.0,
+    "cy": 0.0,
+    "r": 2.0,
+    "rx": 2.0,
+    "ry": 1.4,
+    "width": 4.0,
+    "height": 4.0,
+    "n_sides": 6,
+    "theta_deg": 0.0,
+    "q_smooth": 10.0,
+    "x_expr": "1.6*cos(t) + 0.25*cos(3*t)",
+    "y_expr": "1.4*sin(t) - 0.15*sin(3*t)",
+    "vertices": [
+      [
+        -1.8,
+        -1.5
+      ],
+      [
+        1.9,
+        -1.6
+      ],
+      [
+        2.1,
+        0.8
+      ],
+      [
+        0.2,
+        2.0
+      ],
+      [
+        -1.9,
+        1.2
+      ]
+    ]
+  },
+  "e0": {
+    "kind": "disk",
+    "cx": 0.0,
+    "cy": 0.0,
+    "r": 0.5,
+    "rx": 2.0,
+    "ry": 1.4,
+    "width": 4.0,
+    "height": 4.0,
+    "n_sides": 6,
+    "theta_deg": 0.0,
+    "q_smooth": 10.0,
+    "x_expr": "1.6*cos(t) + 0.25*cos(3*t)",
+    "y_expr": "1.4*sin(t) - 0.15*sin(3*t)",
+    "vertices": [
+      [
+        -1.8,
+        -1.5
+      ],
+      [
+        1.9,
+        -1.6
+      ],
+      [
+        2.1,
+        0.8
+      ],
+      [
+        0.2,
+        2.0
+      ],
+      [
+        -1.9,
+        1.2
+      ]
+    ]
+  },
+  "aniso": {
+    "kind": "crystal_smooth",
+    "a": 1.6,
+    "b": 0.7,
+    "theta_deg": 30.0,
+    "n_sides": 6,
+    "q": 8,
+    "sigma": 0.05,
+    "expr": "sqrt((g1**4 + g2**4)**(1/2) + 0.05**2 * (g1**2 + g2**2))"
+  },
+  "solver": {
+    "p_list": [
+      2.0,
+      1.5,
+      1.25,
+      1.15,
+      1.1
+    ],
+    "eps": 5e-10,
+    "tol": 1e-11,
+    "max_iter": 40,
+    "nbnd": 120,
+    "n_inner": 80,
+    "adapt_passes": 1,
+    "adapt_err": 0.008,
+    "adapt_hmin": 0.003,
+    "adapt_hmax": 0.1,
+    "adapt_nbvx": 25000
+  },
+  "plot": {
+    "colormap": "turbo",
+    "auto_levels": true,
+    "t_min": 0.1,
+    "t_max": 2.2,
+    "n_contours": 16,
+    "slice_angle_deg": 0.0,
+    "export_svg": true,
+    "export_pdf": true
+  }
+}

@@ -1,0 +1,210 @@
+{
+  "run_id": "20261215_113119_ej_1_discos_conc_ntricos_validaci_n",
+  "run_dir": "C:\\Users\\pablo\\Documents\\Pablo\\Mío\\Universidad\\Beca Colaboración Mates\\imcf_studio\\runs\\20261215_113119_ej_1_discos_conc_ntricos_validaci_n",
+  "name": "Ej. 1: Discos concéntricos (validación)",
+  "timestamp": "20261215_113119",
+  "p_final": 1.1,
+  "elapsed_s": 14.453,
+  "clearance": 1.4999238461283424,
+  "meshes": {
+    "initial": {
+      "nv": 2728,
+      "nt": 5256
+    },
+    "adapt_1": {
+      "nv": 3972,
+      "nt": 7669
+    },
+    "final": {
+      "nv": 3972,
+      "nt": 7669
+    }
+  },
+  "times": {
+    "initial": 11.776,
+    "adapt_1": 2.561
+  },
+  "errors": {
+    "initial": 0.0525432,
+    "final": 0.00701145,
+    "slice_1d": 0.007057959888235987
+  },
+  "diagnostics": [
+    {
+      "phase": "initial",
+      "p": 2.0,
+      "iters": 1,
+      "max_res": 1.34788e-15,
+      "converged": true,
+      "nt": 5256
+    },
+    {
+      "phase": "initial",
+      "p": 1.5,
+      "iters": 6,
+      "max_res": 6.91134e-15,
+      "converged": true,
+      "nt": 5256
+    },
+    {
+      "phase": "initial",
+      "p": 1.25,
+      "iters": 6,
+      "max_res": 6.31593e-12,
+      "converged": true,
+      "nt": 5256
+    },
+    {
+      "phase": "initial",
+      "p": 1.15,
+      "iters": 5,
+      "max_res": 9.6494e-17,
+      "converged": true,
+      "nt": 5256
+    },
+    {
+      "phase": "initial",
+      "p": 1.1,
+      "iters": 5,
+      "max_res": 2.05722e-12,
+      "converged": true,
+      "nt": 5256
+    },
+    {
+      "phase": "adapt_1",
+      "p": 1.1,
+      "iters": 5,
+      "max_res": 7.75241e-14,
+      "converged": true,
+      "nt": 7669
+    }
+  ],
+  "aniso_warnings": [],
+  "files": {
+    "edp": "solver.edp",
+    "config": "config.json",
+    "csv_nodes": "solution_nodes.csv",
+    "csv_tris": "solution_tris.csv",
+    "vtk": "solution.vtu",
+    "solution_png": "solution_contours.png",
+    "meshes_png": "meshes.png",
+    "slice_png": "slice_1d.png",
+    "wulff_png": "wulff_shape.png"
+  },
+  "config": {
+    "name": "Ej. 1: Discos concéntricos (validación)",
+    "omega": {
+      "kind": "disk",
+      "cx": 0.0,
+      "cy": 0.0,
+      "r": 2.0,
+      "rx": 2.0,
+      "ry": 1.4,
+      "width": 4.0,
+      "height": 4.0,
+      "n_sides": 6,
+      "theta_deg": 0.0,
+      "q_smooth": 10.0,
+      "x_expr": "1.6*cos(t) + 0.25*cos(3*t)",
+      "y_expr": "1.4*sin(t) - 0.15*sin(3*t)",
+      "vertices": [
+        [
+          -1.8,
+          -1.5
+        ],
+        [
+          1.9,
+          -1.6
+        ],
+        [
+          2.1,
+          0.8
+        ],
+        [
+          0.2,
+          2.0
+        ],
+        [
+          -1.9,
+          1.2
+        ]
+      ]
+    },
+    "e0": {
+      "kind": "disk",
+      "cx": 0.0,
+      "cy": 0.0,
+      "r": 0.5,
+      "rx": 2.0,
+      "ry": 1.4,
+      "width": 4.0,
+      "height": 4.0,
+      "n_sides": 6,
+      "theta_deg": 0.0,
+      "q_smooth": 10.0,
+      "x_expr": "1.6*cos(t) + 0.25*cos(3*t)",
+      "y_expr": "1.4*sin(t) - 0.15*sin(3*t)",
+      "vertices": [
+        [
+          -1.8,
+          -1.5
+        ],
+        [
+          1.9,
+          -1.6
+        ],
+        [
+          2.1,
+          0.8
+        ],
+        [
+          0.2,
+          2.0
+        ],
+        [
+          -1.9,
+          1.2
+        ]
+      ]
+    },
+    "aniso": {
+      "kind": "isotropic",
+      "a": 1.6,
+      "b": 0.7,
+      "theta_deg": 30.0,
+      "n_sides": 6,
+      "q": 8,
+      "sigma": 0.05,
+      "expr": "sqrt((g1**4 + g2**4)**(1/2) + 0.05**2 * (g1**2 + g2**2))"
+    },
+    "solver": {
+      "p_list": [
+        2.0,
+        1.5,
+        1.25,
+        1.15,
+        1.1
+      ],
+      "eps": 5e-10,
+      "tol": 1e-11,
+      "max_iter": 40,
+      "nbnd": 120,
+      "n_inner": 80,
+      "adapt_passes": 1,
+      "adapt_err": 0.008,
+      "adapt_hmin": 0.003,
+      "adapt_hmax": 0.1,
+      "adapt_nbvx": 25000
+    },
+    "plot": {
+      "colormap": "turbo",
+      "auto_levels": true,
+      "t_min": 0.1,
+      "t_max": 2.2,
+      "n_contours": 16,
+      "slice_angle_deg": 0.0,
+      "export_svg": true,
+      "export_pdf": true
+    }
+  }
+}

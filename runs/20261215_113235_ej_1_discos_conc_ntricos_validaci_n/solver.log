@@ -1,0 +1,11 @@
+[MESH]|initial|2301|4402
+[DIAG]|initial|2|7|7.89082e-16|1|4402
+[DIAG]|initial|1.5|6|4.43981e-16|1|4402
+[DIAG]|initial|1.25|7|3.62411e-13|1|4402
+[DIAG]|initial|1.15|7|1.3505e-14|1|4402
+[DIAG]|initial|1.1|6|7.83987e-16|1|4402
+[TIME]|initial|15.171
+[MESH]|adapt_1|4424|8498
+[DIAG]|adapt_1|1.1|20|7.70353e-07|1|8498
+[TIME]|adapt_1|21.265
+[DONE]|1.1|4424|8498|36.498

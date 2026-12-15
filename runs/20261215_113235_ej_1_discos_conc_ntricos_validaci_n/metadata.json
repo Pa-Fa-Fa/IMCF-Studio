@@ -1,0 +1,206 @@
+{
+  "run_id": "20261215_113235_ej_1_discos_conc_ntricos_validaci_n",
+  "run_dir": "C:\\Users\\pablo\\Documents\\Pablo\\Mío\\Universidad\\Beca Colaboración Mates\\imcf_studio\\runs\\20261215_113235_ej_1_discos_conc_ntricos_validaci_n",
+  "name": "Ej. 1: Discos concéntricos (validación)",
+  "timestamp": "20261215_113235",
+  "p_final": 1.1,
+  "elapsed_s": 36.498,
+  "clearance": 1.5,
+  "meshes": {
+    "initial": {
+      "nv": 2301,
+      "nt": 4402
+    },
+    "adapt_1": {
+      "nv": 4424,
+      "nt": 8498
+    },
+    "final": {
+      "nv": 4424,
+      "nt": 8498
+    }
+  },
+  "times": {
+    "initial": 15.171,
+    "adapt_1": 21.265
+  },
+  "errors": {},
+  "diagnostics": [
+    {
+      "phase": "initial",
+      "p": 2.0,
+      "iters": 7,
+      "max_res": 7.89082e-16,
+      "converged": true,
+      "nt": 4402
+    },
+    {
+      "phase": "initial",
+      "p": 1.5,
+      "iters": 6,
+      "max_res": 4.43981e-16,
+      "converged": true,
+      "nt": 4402
+    },
+    {
+      "phase": "initial",
+      "p": 1.25,
+      "iters": 7,
+      "max_res": 3.62411e-13,
+      "converged": true,
+      "nt": 4402
+    },
+    {
+      "phase": "initial",
+      "p": 1.15,
+      "iters": 7,
+      "max_res": 1.3505e-14,
+      "converged": true,
+      "nt": 4402
+    },
+    {
+      "phase": "initial",
+      "p": 1.1,
+      "iters": 6,
+      "max_res": 7.83987e-16,
+      "converged": true,
+      "nt": 4402
+    },
+    {
+      "phase": "adapt_1",
+      "p": 1.1,
+      "iters": 20,
+      "max_res": 7.70353e-07,
+      "converged": true,
+      "nt": 8498
+    }
+  ],
+  "aniso_warnings": [],
+  "files": {
+    "edp": "solver.edp",
+    "config": "config.json",
+    "csv_nodes": "solution_nodes.csv",
+    "csv_tris": "solution_tris.csv",
+    "vtk": "solution.vtu",
+    "solution_png": "solution_contours.png",
+    "meshes_png": "meshes.png",
+    "slice_png": "slice_1d.png",
+    "wulff_png": "wulff_shape.png"
+  },
+  "config": {
+    "name": "Ej. 1: Discos concéntricos (validación)",
+    "omega": {
+      "kind": "rectangle",
+      "cx": 0.0,
+      "cy": 0.0,
+      "r": 2.0,
+      "rx": 2.0,
+      "ry": 1.4,
+      "width": 4.0,
+      "height": 4.0,
+      "n_sides": 6,
+      "theta_deg": 0.0,
+      "q_smooth": 10.0,
+      "x_expr": "1.6*cos(t) + 0.25*cos(3*t)",
+      "y_expr": "1.4*sin(t) - 0.15*sin(3*t)",
+      "vertices": [
+        [
+          -1.8,
+          -1.5
+        ],
+        [
+          1.9,
+          -1.6
+        ],
+        [
+          2.1,
+          0.8
+        ],
+        [
+          0.2,
+          2.0
+        ],
+        [
+          -1.9,
+          1.2
+        ]
+      ]
+    },
+    "e0": {
+      "kind": "disk",
+      "cx": 0.0,
+      "cy": 0.0,
+      "r": 0.5,
+      "rx": 2.0,
+      "ry": 1.4,
+      "width": 4.0,
+      "height": 4.0,
+      "n_sides": 6,
+      "theta_deg": 0.0,
+      "q_smooth": 10.0,
+      "x_expr": "1.6*cos(t) + 0.25*cos(3*t)",
+      "y_expr": "1.4*sin(t) - 0.15*sin(3*t)",
+      "vertices": [
+        [
+          -1.8,
+          -1.5
+        ],
+        [
+          1.9,
+          -1.6
+        ],
+        [
+          2.1,
+          0.8
+        ],
+        [
+          0.2,
+          2.0
+        ],
+        [
+          -1.9,
+          1.2
+        ]
+      ]
+    },
+    "aniso": {
+      "kind": "crystal_smooth",
+      "a": 1.6,
+      "b": 0.7,
+      "theta_deg": 30.0,
+      "n_sides": 6,
+      "q": 8,
+      "sigma": 0.05,
+      "expr": "sqrt((g1**4 + g2**4)**(1/2) + 0.05**2 * (g1**2 + g2**2))"
+    },
+    "solver": {
+      "p_list": [
+        2.0,
+        1.5,
+        1.25,
+        1.15,
+        1.1
+      ],
+      "eps": 5e-10,
+      "tol": 1e-11,
+      "max_iter": 40,
+      "nbnd": 120,
+      "n_inner": 80,
+      "adapt_passes": 1,
+      "adapt_err": 0.008,
+      "adapt_hmin": 0.003,
+      "adapt_hmax": 0.1,
+      "adapt_nbvx": 25000
+    },
+    "plot": {
+      "colormap": "turbo",
+      "auto_levels": true,
+      "t_min": 0.1,
+      "t_max": 2.2,
+      "n_contours": 16,
+      "slice_angle_deg": 0.0,
+      "export_svg": true,
+      "export_pdf": true
+    }
+  }
+}
