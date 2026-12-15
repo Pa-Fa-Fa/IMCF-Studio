@@ -9,21 +9,9 @@ import numpy as np
 import sympy as sp
 
 from .models import ShapeConfig
+from .safe_expr import ff_ccode, safe_parse_expr
 
 _T_SYM = sp.Symbol("t", real=True)
-_SAFE_PARAM_LOCALS: dict[str, object] = {
-    "t": _T_SYM,
-    "pi": sp.pi,
-    "E": sp.E,
-    "sin": sp.sin,
-    "cos": sp.cos,
-    "tan": sp.tan,
-    "exp": sp.exp,
-    "log": sp.log,
-    "sqrt": sp.sqrt,
-    "abs": sp.Abs,
-    "Abs": sp.Abs,
-}
 
 
 def _signed_area(pts: np.ndarray) -> float:
@@ -32,17 +20,15 @@ def _signed_area(pts: np.ndarray) -> float:
     return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
 
 
-def _compile_parametric(x_expr: str, y_expr: str) -> tuple[sp.Expr, sp.Expr, Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]]:
+def _compile_parametric(
+    x_expr: str,
+    y_expr: str,
+) -> tuple[sp.Expr, sp.Expr, Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]]:
     try:
-        ex = sp.sympify(x_expr, locals=_SAFE_PARAM_LOCALS)
-        ey = sp.sympify(y_expr, locals=_SAFE_PARAM_LOCALS)
+        ex = safe_parse_expr(x_expr, {"t": _T_SYM})
+        ey = safe_parse_expr(y_expr, {"t": _T_SYM})
     except Exception as exc:
         raise ValueError(f"Error al parsear curva paramétrica: {exc}") from exc
-
-    allowed_syms = {_T_SYM}
-    if not ex.free_symbols.issubset(allowed_syms) or not ey.free_symbols.issubset(allowed_syms):
-        bad = (ex.free_symbols | ey.free_symbols) - allowed_syms
-        raise ValueError(f"Variables no permitidas en curva paramétrica (solo 't'): {sorted(str(s) for s in bad)}")
 
     fx = sp.lambdify(_T_SYM, ex, modules=["numpy"])
     fy = sp.lambdify(_T_SYM, ey, modules=["numpy"])
@@ -56,16 +42,23 @@ def _compile_parametric(x_expr: str, y_expr: str) -> tuple[sp.Expr, sp.Expr, Cal
 
 
 def _segments_intersect(p1: np.ndarray, p2: np.ndarray, q1: np.ndarray, q2: np.ndarray) -> bool:
-    """Strict/improper segment intersection test for 2D segments p1-p2 and q1-q2."""
+    """Scale-invariant segment intersection test for 2D segments p1-p2 and q1-q2."""
+    scale = max(
+        float(np.hypot(p2[0] - p1[0], p2[1] - p1[1])),
+        float(np.hypot(q2[0] - q1[0], q2[1] - q1[1])),
+        1e-12,
+    )
+    eps_len = 1e-11 * scale
+    eps_area = 1e-11 * (scale * scale)
+
     def orient(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
         return float((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
 
-    # Fast bounding box reject
     if (
-        max(p1[0], p2[0]) < min(q1[0], q2[0]) - 1e-12
-        or max(q1[0], q2[0]) < min(p1[0], p2[0]) - 1e-12
-        or max(p1[1], p2[1]) < min(q1[1], q2[1]) - 1e-12
-        or max(q1[1], q2[1]) < min(p1[1], p2[1]) - 1e-12
+        max(p1[0], p2[0]) < min(q1[0], q2[0]) - eps_len
+        or max(q1[0], q2[0]) < min(p1[0], p2[0]) - eps_len
+        or max(p1[1], p2[1]) < min(q1[1], q2[1]) - eps_len
+        or max(q1[1], q2[1]) < min(p1[1], p2[1]) - eps_len
     ):
         return False
 
@@ -74,22 +67,22 @@ def _segments_intersect(p1: np.ndarray, p2: np.ndarray, q1: np.ndarray, q2: np.n
     o3 = orient(q1, q2, p1)
     o4 = orient(q1, q2, p2)
 
-    if (o1 * o2 < -1e-12) and (o3 * o4 < -1e-12):
+    if (o1 * o2 < -eps_area * eps_area) and (o3 * o4 < -eps_area * eps_area):
         return True
 
     def on_seg(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> bool:
         return (
-            min(a[0], b[0]) - 1e-12 <= c[0] <= max(a[0], b[0]) + 1e-12
-            and min(a[1], b[1]) - 1e-12 <= c[1] <= max(a[1], b[1]) + 1e-12
+            min(a[0], b[0]) - eps_len <= c[0] <= max(a[0], b[0]) + eps_len
+            and min(a[1], b[1]) - eps_len <= c[1] <= max(a[1], b[1]) + eps_len
         )
 
-    if abs(o1) <= 1e-12 and on_seg(p1, p2, q1):
+    if abs(o1) <= eps_area and on_seg(p1, p2, q1):
         return True
-    if abs(o2) <= 1e-12 and on_seg(p1, p2, q2):
+    if abs(o2) <= eps_area and on_seg(p1, p2, q2):
         return True
-    if abs(o3) <= 1e-12 and on_seg(q1, q2, p1):
+    if abs(o3) <= eps_area and on_seg(q1, q2, p1):
         return True
-    if abs(o4) <= 1e-12 and on_seg(q1, q2, p2):
+    if abs(o4) <= eps_area and on_seg(q1, q2, p2):
         return True
     return False
 
@@ -147,12 +140,12 @@ def _points_in_polygon(pts: np.ndarray, poly: np.ndarray) -> np.ndarray:
 
 def _min_point_to_polygon_distance(pts: np.ndarray, poly: np.ndarray) -> float:
     """Minimum Euclidean distance from all points in pts to all segments of poly."""
-    a = poly[None, :, :]  # (1, M, 2)
-    b = np.roll(poly, -1, axis=0)[None, :, :]  # (1, M, 2)
-    ab = b - a  # (1, M, 2)
-    ab2 = np.sum(ab * ab, axis=2)  # (1, M)
+    a = poly[None, :, :]
+    b = np.roll(poly, -1, axis=0)[None, :, :]
+    ab = b - a
+    ab2 = np.sum(ab * ab, axis=2)
     ab2_safe = np.where(ab2 > 1e-24, ab2, 1.0)
-    p = pts[:, None, :]  # (N, 1, 2)
+    p = pts[:, None, :]
     t = np.sum((p - a) * ab, axis=2) / ab2_safe
     t = np.clip(t, 0.0, 1.0)
     proj = a + t[:, :, None] * ab
@@ -184,12 +177,18 @@ def _get_ccw_polygon_vertices(shape: ShapeConfig) -> np.ndarray:
 
     if shape.kind == "vertices":
         pts = np.asarray(shape.vertices, dtype=float)
-        if pts.ndim != 2 or pts.shape[0] < 3 or pts.shape[1] != 2:
+        if pts.ndim != 2 or pts.shape[1] != 2 or pts.shape[0] < 3:
             raise ValueError("Se necesitan al menos 3 vértices (x, y) válidos.")
         if not np.all(np.isfinite(pts)):
             raise ValueError("Los vértices contienen valores no finitos.")
+        # Deduplicate explicit closing vertex if repeated
+        diam = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])), 1.0)
+        if len(pts) >= 4 and float(np.linalg.norm(pts[0] - pts[-1])) <= 1e-11 * diam:
+            pts = pts[:-1]
+        if pts.shape[0] < 3:
+            raise ValueError("Se necesitan al menos 3 vértices distintos.")
         area = _signed_area(pts)
-        if abs(area) <= 1e-10:
+        if abs(area) <= 1e-10 * (diam * diam):
             raise ValueError("El polígono de vértices tiene área nula (colineal).")
         if area < 0:
             pts = pts[::-1].copy()
@@ -198,6 +197,27 @@ def _get_ccw_polygon_vertices(shape: ShapeConfig) -> np.ndarray:
         return pts
 
     raise ValueError(f"Tipo no poligonal: {shape.kind}")
+
+
+def shape_centroid(shape: ShapeConfig) -> tuple[float, float]:
+    """Return geometric centroid for 'vertices' shapes or (cx, cy) otherwise."""
+    if shape.kind != "vertices":
+        return float(shape.cx), float(shape.cy)
+    try:
+        pts = _get_ccw_polygon_vertices(shape)
+    except Exception:
+        pts_arr = np.asarray(shape.vertices, dtype=float)
+        if pts_arr.ndim == 2 and pts_arr.shape[0] > 0 and pts_arr.shape[1] == 2:
+            return float(np.mean(pts_arr[:, 0])), float(np.mean(pts_arr[:, 1]))
+        return float(shape.cx), float(shape.cy)
+    nxt = np.roll(pts, -1, axis=0)
+    cross = pts[:, 0] * nxt[:, 1] - nxt[:, 0] * pts[:, 1]
+    area6 = 3.0 * float(np.sum(cross))
+    if abs(area6) <= 1e-14:
+        return float(np.mean(pts[:, 0])), float(np.mean(pts[:, 1]))
+    cx = float(np.sum((pts[:, 0] + nxt[:, 0]) * cross)) / area6
+    cy = float(np.sum((pts[:, 1] + nxt[:, 1]) * cross)) / area6
+    return cx, cy
 
 
 def sample_shape(shape: ShapeConfig, n_pts: int = 360) -> np.ndarray:
@@ -234,11 +254,12 @@ def sample_shape(shape: ShapeConfig, n_pts: int = 360) -> np.ndarray:
         if q <= 0:
             raise ValueError("La nitidez q_smooth debe ser > 0.")
         phi = np.linspace(0.0, 2.0 * np.pi, n_pts, endpoint=False)
-        ang_k = 2.0 * np.pi * np.arange(n)[None, :] / n
+        # Edge normals at (2k + 1) * pi / n so vertices align with 2k * pi / n and r is asymptotic circumradius
+        ang_k = (2.0 * np.pi * (np.arange(n)[None, :] + 0.5)) / n
         cos_diff = np.cos(phi[:, None] - ang_k)
         mx = np.max(cos_diff, axis=1)
         lse = mx + np.log(np.sum(np.exp(q * (cos_diff - mx[:, None])), axis=1)) / q
-        rad = shape.r / lse
+        rad = (shape.r * math.cos(math.pi / n)) / lse
         lx = rad * np.cos(phi)
         ly = rad * np.sin(phi)
         return np.column_stack([shape.cx + lx * c - ly * s, shape.cy + lx * s + ly * c])
@@ -285,7 +306,6 @@ def validate_geometry(
     except Exception as exc:
         return False, f"Obstáculo interior E₀ inválido: {exc}", 0.0, omega_pts, np.empty((0, 2))
 
-    # For polygon-like shapes, use exact vertices as well for containment checks
     omega_poly = _get_ccw_polygon_vertices(omega) if omega.kind in {"rectangle", "polygon", "vertices"} else omega_pts
     e0_poly = _get_ccw_polygon_vertices(e0) if e0.kind in {"rectangle", "polygon", "vertices"} else e0_pts
 
@@ -293,12 +313,10 @@ def validate_geometry(
     if not bool(np.all(inside)):
         return False, "E₀ sobresale o toca el exterior de Ω (E₀ ⊄ Ω).", 0.0, omega_pts, e0_pts
 
-    # Check if Omega is somehow inside E0 (impossible if all e0_poly inside omega_poly unless overlapping)
     d1 = _min_point_to_polygon_distance(e0_poly, omega_poly)
     d2 = _min_point_to_polygon_distance(omega_poly, e0_poly)
     clearance = min(d1, d2)
 
-    # Check boundary intersections on sampled polylines
     for i in range(len(e0_poly)):
         p1 = e0_poly[i]
         p2 = e0_poly[(i + 1) % len(e0_poly)]
@@ -308,22 +326,18 @@ def validate_geometry(
             if _segments_intersect(p1, p2, q1, q2):
                 return False, "Las fronteras ∂E₀ y ∂Ω se cruzan.", 0.0, omega_pts, e0_pts
 
-    if clearance <= min_clearance_req:
+    diam = max(float(np.ptp(omega_poly[:, 0])), float(np.ptp(omega_poly[:, 1])), 1e-6)
+    eff_req = min_clearance_req * min(1.0, diam / 4.0)
+    if clearance <= eff_req:
         return (
             False,
-            f"Margen insuficiente entre ∂E₀ y ∂Ω ({clearance:.4f} ≤ {min_clearance_req:.2f}).",
+            f"Margen insuficiente entre ∂E₀ y ∂Ω ({clearance:.4f} ≤ {eff_req:.4f}).",
             clearance,
             omega_pts,
             e0_pts,
         )
 
     return True, f"Geometría válida (margen mínimo ∂E₀–∂Ω = {clearance:.4f}).", clearance, omega_pts, e0_pts
-
-
-def _ff_ccode(expr: sp.Expr) -> str:
-    code = sp.ccode(expr)
-    code = code.replace("fabs(", "abs(").replace("M_PI", "pi")
-    return code
 
 
 def shape_to_freefem_borders(
@@ -367,20 +381,21 @@ def shape_to_freefem_borders(
         n_seg = max(48, int(total_pts))
         n_s = int(shape.n_sides)
         q = float(shape.q_smooth)
+        apothem = float(shape.r) * math.cos(math.pi / n_s)
         decl = (
             f"border {prefix}SmoothPoly(t = 0, 2*pi) {{\n"
             f"    real mx = -2.0;\n"
             f"    for (int k = 0; k < {n_s}; ++k) {{\n"
-            f"        real cd = cos(t - 2.0*pi*k/{n_s}.0);\n"
+            f"        real cd = cos(t - 2.0*pi*(k + 0.5)/{n_s}.0);\n"
             f"        if (cd > mx) mx = cd;\n"
             f"    }}\n"
             f"    real sm = 0.0;\n"
             f"    for (int k = 0; k < {n_s}; ++k) {{\n"
-            f"        real cd = cos(t - 2.0*pi*k/{n_s}.0);\n"
+            f"        real cd = cos(t - 2.0*pi*(k + 0.5)/{n_s}.0);\n"
             f"        sm += exp(({q:.12g})*(cd - mx));\n"
             f"    }}\n"
             f"    real lse = mx + log(sm)/({q:.12g});\n"
-            f"    real rad = ({shape.r:.12g}) / lse;\n"
+            f"    real rad = ({apothem:.12g}) / lse;\n"
             f"    real lx = rad*cos(t);\n"
             f"    real ly = rad*sin(t);\n"
             f"    x = ({shape.cx:.12g}) + lx*({c:.12g}) - ly*({s:.12g});\n"
@@ -399,8 +414,8 @@ def shape_to_freefem_borders(
         if area < 0:
             ex = ex.subs(_T_SYM, 2 * sp.pi - _T_SYM)
             ey = ey.subs(_T_SYM, 2 * sp.pi - _T_SYM)
-        cx_expr = _ff_ccode(ex)
-        cy_expr = _ff_ccode(ey)
+        cx_expr = ff_ccode(ex)
+        cy_expr = ff_ccode(ey)
         decl = (
             f"border {prefix}Param(t = 0, 2*pi) {{\n"
             f"    x = ({shape.cx:.12g}) + ({cx_expr});\n"

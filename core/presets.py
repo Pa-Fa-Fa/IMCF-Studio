@@ -10,7 +10,7 @@ from .models import AnisoConfig, PlotConfig, RunConfig, ShapeConfig, SolverConfi
 
 
 def builtin_presets() -> list[RunConfig]:
-    """Return built-in presets matching Segunda_prueba.nb + smooth hexagon showcase."""
+    """Return built-in presets matching Segunda_prueba.nb + smooth hexagon + H4 Wulff annulus."""
     return [
         RunConfig(
             name="Ej. 1: Discos concéntricos (validación)",
@@ -60,17 +60,32 @@ def builtin_presets() -> list[RunConfig]:
             solver=SolverConfig(adapt_passes=1),
             plot=PlotConfig(colormap="viridis", auto_levels=True),
         ),
+        RunConfig(
+            name="Ej. 7: Corona de Wulff elíptica H4 (validación θ = 30°)",
+            omega=ShapeConfig(kind="ellipse", cx=0.0, cy=0.0, rx=3.2, ry=1.4, theta_deg=30.0),
+            e0=ShapeConfig(kind="ellipse", cx=0.0, cy=0.0, rx=0.8, ry=0.35, theta_deg=30.0),
+            aniso=AnisoConfig(kind="elliptic", a=1.6, b=0.7, theta_deg=30.0),
+            solver=SolverConfig(adapt_passes=1),
+            plot=PlotConfig(colormap="turbo", auto_levels=True, slice_angle_deg=30.0),
+        ),
     ]
 
 
 def load_custom_presets(presets_file: Path) -> list[RunConfig]:
     if not presets_file.exists():
         return []
+    raw = json.loads(presets_file.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError("El archivo de presets no contiene una lista JSON válida.")
+    return [RunConfig.from_dict(item) for item in raw if isinstance(item, dict)]
+
+
+def load_custom_presets_safe(presets_file: Path) -> tuple[list[RunConfig], str | None]:
+    """Load custom presets without silently discarding parse errors."""
     try:
-        raw = json.loads(presets_file.read_text(encoding="utf-8"))
-        return [RunConfig.from_dict(item) for item in raw if isinstance(item, dict)]
-    except Exception:
-        return []
+        return load_custom_presets(presets_file), None
+    except Exception as exc:
+        return [], f"No se pudieron leer los presets personalizados ({exc})."
 
 
 def save_custom_preset(presets_file: Path, cfg: RunConfig) -> list[RunConfig]:
@@ -93,7 +108,7 @@ def delete_custom_preset(presets_file: Path, name: str) -> list[RunConfig]:
 
 
 def list_runs(runs_root: Path) -> list[dict[str, Any]]:
-    """Scan runs directory newest-first and load metadata.json entries."""
+    """Scan runs directory newest-first and load metadata.json entries with portable run_dir."""
     if not runs_root.exists():
         return []
     items: list[dict[str, Any]] = []
@@ -102,7 +117,9 @@ def list_runs(runs_root: Path) -> list[dict[str, Any]]:
         if d.is_dir() and meta_path.exists():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                meta.setdefault("run_dir", str(d))
+                # Always resolve run_dir from the discovered folder for full portability
+                meta["run_dir"] = str(d)
+                meta.setdefault("run_id", d.name)
                 items.append(meta)
             except Exception:
                 continue

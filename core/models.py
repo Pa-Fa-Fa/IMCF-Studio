@@ -2,8 +2,26 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+DEFAULT_P_LIST: list[float] = [2.0, 1.5, 1.25, 1.15, 1.10]
+
+
+def normalize_p_list(raw_list: list[Any] | tuple[Any, ...]) -> list[float]:
+    """Return a clean descending continuation list with finite values > 1.0."""
+    vals: set[float] = set()
+    for item in raw_list:
+        try:
+            p = float(item)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(p) and p > 1.0:
+            vals.add(p)
+    if not vals:
+        return list(DEFAULT_P_LIST)
+    return sorted(vals, reverse=True)
 
 
 @dataclass
@@ -87,6 +105,43 @@ class SolverConfig:
     def from_dict(cls, data: dict[str, Any]) -> SolverConfig:
         valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         return cls(**valid)
+
+    def validate_and_normalize(self) -> SolverConfig:
+        """Validate numeric ranges and return a normalized copy of SolverConfig."""
+        p_norm = normalize_p_list(self.p_list)
+        eps = float(self.eps)
+        tol = float(self.tol)
+        if not math.isfinite(eps) or eps <= 0.0:
+            raise ValueError("La regularización ε debe ser finita y > 0.")
+        if not math.isfinite(tol) or tol <= 0.0:
+            raise ValueError("La tolerancia tol debe ser finita y > 0.")
+        max_iter = max(1, int(self.max_iter))
+        nbnd = max(12, int(self.nbnd))
+        n_inner = max(12, int(self.n_inner))
+        adapt_passes = max(0, min(5, int(self.adapt_passes)))
+        adapt_err = float(self.adapt_err)
+        adapt_hmin = float(self.adapt_hmin)
+        adapt_hmax = float(self.adapt_hmax)
+        adapt_nbvx = max(500, int(self.adapt_nbvx))
+        if not math.isfinite(adapt_err) or adapt_err <= 0.0:
+            raise ValueError("El error objetivo de adaptmesh debe ser > 0.")
+        if not math.isfinite(adapt_hmin) or adapt_hmin <= 0.0:
+            raise ValueError("adapt_hmin debe ser > 0.")
+        if not math.isfinite(adapt_hmax) or adapt_hmax <= adapt_hmin:
+            raise ValueError(f"adapt_hmax ({adapt_hmax}) debe ser estrictamente mayor que adapt_hmin ({adapt_hmin}).")
+        return SolverConfig(
+            p_list=p_norm,
+            eps=eps,
+            tol=tol,
+            max_iter=max_iter,
+            nbnd=nbnd,
+            n_inner=n_inner,
+            adapt_passes=adapt_passes,
+            adapt_err=adapt_err,
+            adapt_hmin=adapt_hmin,
+            adapt_hmax=adapt_hmax,
+            adapt_nbvx=adapt_nbvx,
+        )
 
 
 @dataclass

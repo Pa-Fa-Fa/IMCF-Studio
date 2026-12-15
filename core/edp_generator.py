@@ -2,79 +2,151 @@
 
 from __future__ import annotations
 
+import math
+from typing import Any
+
 from .anisotropy import anisotropy_to_freefem_func
 from .geometry import shape_to_freefem_borders
 from .models import RunConfig
 
 
+def detect_analytic_reference(cfg: RunConfig) -> dict[str, Any] | None:
+    """Detect if RunConfig admits an exact closed-form radial/Wulff-annulus solution.
+
+    Covers:
+    1. Concentric isotropic disks.
+    2. Concentric elliptic Wulff annuli under (H4) quadratic anisotropy.
+    """
+    if abs(cfg.omega.cx - cfg.e0.cx) >= 1e-9 or abs(cfg.omega.cy - cfg.e0.cy) >= 1e-9:
+        return None
+
+    cx0 = float(cfg.e0.cx)
+    cy0 = float(cfg.e0.cy)
+
+    if cfg.aniso.kind == "isotropic" and cfg.omega.kind == "disk" and cfg.e0.kind == "disk":
+        return {
+            "kind": "isotropic_disks",
+            "cx": cx0,
+            "cy": cy0,
+            "r0_dual": float(cfg.e0.r),
+            "R_dual": float(cfg.omega.r),
+            "a": 1.0,
+            "b": 1.0,
+            "theta_deg": 0.0,
+        }
+
+    if cfg.aniso.kind == "elliptic" and cfg.omega.kind == "ellipse" and cfg.e0.kind == "ellipse":
+        a = float(cfg.aniso.a)
+        b = float(cfg.aniso.b)
+        if a <= 0 or b <= 0:
+            return None
+        th_a = math.radians(cfg.aniso.theta_deg)
+
+        def dual_radii(rx: float, ry: float, th_deg: float) -> tuple[float, float] | None:
+            dth = math.radians(th_deg) - th_a
+            # Aligned mod 180 deg
+            if abs(math.sin(dth)) < 1e-6:
+                r1, r2 = rx / a, ry / b
+            # Rotated 90 deg mod 180 deg
+            elif abs(math.cos(dth)) < 1e-6:
+                r1, r2 = ry / a, rx / b
+            else:
+                return None
+            if abs(r1 - r2) <= 1e-6 * max(r1, r2, 1.0):
+                return 0.5 * (r1 + r2), 0.5 * (r1 + r2)
+            return None
+
+        in_d = dual_radii(float(cfg.e0.rx), float(cfg.e0.ry), float(cfg.e0.theta_deg))
+        out_d = dual_radii(float(cfg.omega.rx), float(cfg.omega.ry), float(cfg.omega.theta_deg))
+        if in_d is not None and out_d is not None:
+            return {
+                "kind": "elliptic_wulff_h4",
+                "cx": cx0,
+                "cy": cy0,
+                "r0_dual": in_d[0],
+                "R_dual": out_d[0],
+                "a": a,
+                "b": b,
+                "theta_deg": float(cfg.aniso.theta_deg),
+            }
+
+    return None
+
+
 def generate_edp(cfg: RunConfig) -> str:
     """Generate a self-contained solver.edp script for the given RunConfig."""
+    sv = cfg.solver.validate_and_normalize()
     omega_decls, omega_terms = shape_to_freefem_borders(
-        cfg.omega, prefix="Om", label=2, total_pts=cfg.solver.nbnd, is_hole=False
+        cfg.omega, prefix="Om", label=2, total_pts=sv.nbnd, is_hole=False
     )
     e0_decls, e0_terms = shape_to_freefem_borders(
-        cfg.e0, prefix="E0", label=1, total_pts=cfg.solver.n_inner, is_hole=True
+        cfg.e0, prefix="E0", label=1, total_pts=sv.n_inner, is_hole=True
     )
     aniso_code = anisotropy_to_freefem_func(cfg.aniso)
 
-    p_list = sorted({float(p) for p in cfg.solver.p_list if float(p) > 1.0}, reverse=True)
-    if not p_list:
-        p_list = [2.0, 1.5, 1.25, 1.15, 1.10]
-    p_str = ", ".join(f"{p:.12g}" for p in p_list)
-
-    # Check if analytic radial comparison is applicable (concentric isotropic disks)
-    is_concentric_iso = (
-        cfg.aniso.kind == "isotropic"
-        and cfg.omega.kind == "disk"
-        and cfg.e0.kind == "disk"
-        and abs(cfg.omega.cx - cfg.e0.cx) < 1e-10
-        and abs(cfg.omega.cy - cfg.e0.cy) < 1e-10
-    )
+    p_str = ", ".join(f"{p:.12g}" for p in sv.p_list)
+    ref = detect_analytic_reference(cfg)
 
     analytic_block_init = ""
     analytic_block_final = ""
-    if is_concentric_iso:
-        r0 = cfg.e0.r
-        rext = cfg.omega.r
-        cx0 = cfg.e0.cx
-        cy0 = cfg.e0.cy
-        r_a = r0 + 0.015 * (rext - r0)
-        r_b = rext - 0.033 * (rext - r0)
-        step = max(0.002, (r_b - r_a) / 300.0)
+    if ref is not None:
+        r0d = ref["r0_dual"]
+        Rextd = ref["R_dual"]
+        cx0 = ref["cx"]
+        cy0 = ref["cy"]
+        # Sample along principal axis a * (cos(theta), sin(theta)), where r_dual = s / a
+        th_rad = math.radians(ref["theta_deg"])
+        dx_ax = ref["a"] * math.cos(th_rad)
+        dy_ax = ref["a"] * math.sin(th_rad)
+        rd_a = r0d + 0.015 * (Rextd - r0d)
+        rd_b = Rextd - 0.033 * (Rextd - r0d)
+        step = max(0.002, (rd_b - rd_a) / 300.0)
         analytic_block_init = f"""
-    real gamma0 = (pFinal - 2.0) / (pFinal - 1.0);
-    real denom0 = pow({r0:.12g}, gamma0) - pow({rext:.12g}, gamma0);
     real errMax0 = 0.0;
-    for (real rr = {r_a:.12g}; rr <= {r_b:.12g} + 1e-9; rr += {step:.12g}) {{
-        real vEx = (pow(rr, gamma0) - pow({rext:.12g}, gamma0)) / denom0;
-        real uEx = (1.0 - pFinal) * log(vEx);
-        errMax0 = max(errMax0, abs(u(({cx0:.12g}) + rr, ({cy0:.12g})) - uEx));
+    for (real rd = {rd_a:.12g}; rd <= {rd_b:.12g} + 1e-9; rd += {step:.12g}) {{
+        real uEx = exactMoserU(rd, {r0d:.12g}, {Rextd:.12g}, pFinal);
+        real px = ({cx0:.12g}) + rd * ({dx_ax:.12g});
+        real py = ({cy0:.12g}) + rd * ({dy_ax:.12g});
+        errMax0 = max(errMax0, abs(u(px, py) - uEx));
     }}
     cout << "[ERR]|initial|" << errMax0 << endl;"""
         analytic_block_final = f"""
-    real gammaF = (pFinal - 2.0) / (pFinal - 1.0);
-    real denomF = pow({r0:.12g}, gammaF) - pow({rext:.12g}, gammaF);
     real errMaxF = 0.0;
-    for (real rr = {r_a:.12g}; rr <= {r_b:.12g} + 1e-9; rr += {step:.12g}) {{
-        real vEx = (pow(rr, gammaF) - pow({rext:.12g}, gammaF)) / denomF;
-        real uEx = (1.0 - pFinal) * log(vEx);
-        errMaxF = max(errMaxF, abs(u(({cx0:.12g}) + rr, ({cy0:.12g})) - uEx));
+    for (real rd = {rd_a:.12g}; rd <= {rd_b:.12g} + 1e-9; rd += {step:.12g}) {{
+        real uEx = exactMoserU(rd, {r0d:.12g}, {Rextd:.12g}, pFinal);
+        real px = ({cx0:.12g}) + rd * ({dx_ax:.12g});
+        real py = ({cy0:.12g}) + rd * ({dy_ax:.12g});
+        errMaxF = max(errMaxF, abs(u(px, py) - uEx));
     }}
     cout << "[ERR]|final|" << errMaxF << endl;"""
 
     return f"""// Auto-generated by IMCF Anisotropo Studio
 load "iovtk"
 
-real eps     = {cfg.solver.eps:.15g};
-real tol     = {cfg.solver.tol:.15g};
-int  maxIter = {int(cfg.solver.max_iter)};
-int  adaptPasses = {int(cfg.solver.adapt_passes)};
-real adaptErr    = {cfg.solver.adapt_err:.15g};
-real adaptHmin   = {cfg.solver.adapt_hmin:.15g};
-real adaptHmax   = {cfg.solver.adapt_hmax:.15g};
-int  adaptNbvx   = {int(cfg.solver.adapt_nbvx)};
+real eps         = {sv.eps:.15g};
+real tol         = {sv.tol:.15g};
+int  maxIter     = {sv.max_iter};
+int  adaptPasses = {sv.adapt_passes};
+real adaptErr    = {sv.adapt_err:.15g};
+real adaptHmin   = {sv.adapt_hmin:.15g};
+real adaptHmax   = {sv.adapt_hmax:.15g};
+int  adaptNbvx   = {sv.adapt_nbvx};
 
 {aniso_code}
+
+// Solucion analitica radial / corona de Wulff H4 (estable en p=2 y p->1+)
+func real exactMoserU(real rd, real r0d, real Rextd, real pv) {{
+    real gamma = (pv - 2.0) / (pv - 1.0);
+    if (abs(gamma) < 1e-6) {{
+        real vEx = log(Rextd / rd) / log(Rextd / r0d);
+        return (1.0 - pv) * log(max(1e-300, vEx));
+    }}
+    real z  = gamma * log(rd / Rextd);
+    real z0 = gamma * log(r0d / Rextd);
+    real ld  = max(z, 0.0)  + log(max(1e-300, abs(1.0 - exp(-abs(z)))));
+    real ld0 = max(z0, 0.0) + log(max(1e-300, abs(1.0 - exp(-abs(z0)))));
+    return (1.0 - pv) * (ld - ld0);
+}}
 
 // Fronteras: label = 1 en dE0, label = 2 en dOmega
 {omega_decls}
@@ -84,26 +156,204 @@ real tStart = clock();
 mesh Th = buildmesh({omega_terms} + {e0_terms});
 cout << "[MESH]|initial|" << Th.nv << "|" << Th.nt << endl;
 
-// Exportar malla inicial
-{{
-    ofstream fn("mesh_initial_nodes.csv");
-    fn.precision(15);
-    fn << "x,y,label\\n";
-    for (int i = 0; i < Th.nv; ++i) {{
-        fn << Th(i).x << "," << Th(i).y << "," << Th(i).label << "\\n";
-    }}
-    ofstream ft("mesh_initial_tris.csv");
-    ft << "i0,i1,i2\\n";
+func real evalEnergy(real[int] &vecArr, real pCurr) {{
+    fespace VhE(Th, P1);
+    fespace PhE(Th, P0);
+    VhE tmp; tmp[] = vecArr;
+    PhE lgx = dx(tmp), lgy = dy(tmp);
+    real en = 0.0;
     for (int e = 0; e < Th.nt; ++e) {{
-        ft << Th[e][0] << "," << Th[e][1] << "," << Th[e][2] << "\\n";
+        real twoF, g2F1, g2F2, hf11, hf12, hf22;
+        evalAniso(lgx[][e], lgy[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
+        en += Th[e].area * pow(twoF + eps*eps, 0.5 * pCurr);
     }}
+    return en / pCurr;
 }}
 
-fespace Vh(Th, P1);
-fespace Ph(Th, P0);
+// Macro unificada Newton-Armijo con diagnostico separado de parada y convergencia
+macro runNewtonPhase(phaseTag, pCurr, vSol, freeM)
+{{
+    fespace VhL(Th, P1);
+    fespace PhL(Th, P0);
+    PhL gxL, gyL, q1L, q2L, k11L, k12L, k22L;
+    varf vResL(uu, ww) = int2d(Th)(q1L*dx(ww) + q2L*dy(ww));
+    varf vHessL(ddu, ww) =
+        int2d(Th)((k11L*dx(ddu) + k12L*dy(ddu))*dx(ww) + (k12L*dx(ddu) + k22L*dy(ddu))*dy(ww))
+      + on(1, 2, ddu = 0);
 
-Vh v, u, du, w;
-Ph gx, gy, q1, q2, k11, k12, k22;
+    real[int] resL(VhL.ndof), resTrialL(VhL.ndof), rhsL(VhL.ndof), vSaveL(VhL.ndof);
+    VhL duL, tmpL;
+    int itL = 0;
+    bool convL = false;
+    real resNormL = 1e30, stepNormL = 0.0, enCurrL = 0.0;
+    string stopReasonL = "max_iter";
+    real sp2ExpL = 0.5 * (pCurr - 2.0);
+
+    for (int iter = 1; iter <= maxIter; ++iter) {{
+        itL = iter;
+        tmpL[] = vSol[];
+        gxL = dx(tmpL);
+        gyL = dy(tmpL);
+        enCurrL = 0.0;
+        for (int e = 0; e < Th.nt; ++e) {{
+            real twoF, g2F1, g2F2, hf11, hf12, hf22;
+            evalAniso(gxL[][e], gyL[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
+            real S   = twoF + eps*eps;
+            real sp2 = pow(S, sp2ExpL);
+            q1L[][e]  = 0.5 * sp2 * g2F1;
+            q2L[][e]  = 0.5 * sp2 * g2F2;
+            enCurrL  += Th[e].area * pow(S, 0.5 * pCurr);
+            real c    = (pCurr - 2.0) / (4.0 * S);
+            k11L[][e] = sp2 * (hf11 + c * g2F1 * g2F1);
+            k12L[][e] = sp2 * (hf12 + c * g2F1 * g2F2);
+            k22L[][e] = sp2 * (hf22 + c * g2F2 * g2F2);
+        }}
+        enCurrL /= pCurr;
+
+        resL = vResL(0, VhL);
+        resL = resL .* freeM;
+        resNormL = resL.linfty;
+        if (!(resNormL == resNormL) || resNormL > 1e200 || !(enCurrL == enCurrL)) {{
+            stopReasonL = "nonfinite";
+            convL = false;
+            break;
+        }}
+        if (resNormL < tol) {{
+            convL = true;
+            stopReasonL = "residual_met";
+            break;
+        }}
+
+        matrix HL = vHessL(VhL, VhL, solver = UMFPACK, tgv = -1);
+        rhsL = -resL;
+        duL[] = HL^-1 * rhsL;
+        duL[] = duL[] .* freeM;
+
+        stepNormL = duL[].linfty;
+        if (!(stepNormL == stepNormL)) {{
+            stopReasonL = "nonfinite";
+            convL = false;
+            break;
+        }}
+        real slope = (resL' * duL[]);
+        if (slope >= 0.0) {{
+            duL[] = -resL;
+            duL[] = duL[] .* freeM;
+            real gMax = duL[].linfty;
+            if (gMax > 0.0) {{
+                real gScale = min(1.0, 0.25 / gMax);
+                duL[] *= gScale;
+            }}
+            stepNormL = duL[].linfty;
+            slope = (resL' * duL[]);
+            if (slope >= 0.0) {{
+                stopReasonL = "line_search_failed";
+                convL = false;
+                break;
+            }}
+        }}
+
+        real enTol = 1e-13 * max(1.0, abs(enCurrL));
+        real alpha = 1.0;
+        bool accepted = false;
+        vSaveL = vSol[];
+
+        if (-slope <= enTol) {{
+            vSol[] = vSaveL + duL[];
+            tmpL[] = vSol[];
+            gxL = dx(tmpL); gyL = dy(tmpL);
+            for (int e = 0; e < Th.nt; ++e) {{
+                real twoF, g2F1, g2F2, hf11, hf12, hf22;
+                evalAniso(gxL[][e], gyL[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
+                real sp2 = pow(twoF + eps*eps, sp2ExpL);
+                q1L[][e] = 0.5 * sp2 * g2F1;
+                q2L[][e] = 0.5 * sp2 * g2F2;
+            }}
+            resTrialL = vResL(0, VhL);
+            resTrialL = resTrialL .* freeM;
+            real rtNorm = resTrialL.linfty;
+            if ((rtNorm == rtNorm) && rtNorm <= resNormL) {{
+                accepted = true;
+            }}
+        }}
+
+        if (!accepted) {{
+            while (alpha > 1e-6) {{
+                vSol[] = vSaveL + alpha * duL[];
+                real enT = evalEnergy(vSol[], pCurr);
+                if ((enT == enT) && enT <= enCurrL + 1e-4 * alpha * slope) {{
+                    accepted = true;
+                    break;
+                }}
+                alpha *= 0.5;
+            }}
+        }}
+
+        if (!accepted) {{
+            vSol[] = vSaveL;
+            stopReasonL = "line_search_failed";
+            convL = false;
+            break;
+        }}
+
+        if (alpha >= 0.5 && stepNormL < tol) {{
+            tmpL[] = vSol[];
+            gxL = dx(tmpL); gyL = dy(tmpL);
+            enCurrL = 0.0;
+            for (int e = 0; e < Th.nt; ++e) {{
+                real twoF, g2F1, g2F2, hf11, hf12, hf22;
+                evalAniso(gxL[][e], gyL[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
+                real S = twoF + eps*eps;
+                real sp2 = pow(S, sp2ExpL);
+                q1L[][e] = 0.5 * sp2 * g2F1;
+                q2L[][e] = 0.5 * sp2 * g2F2;
+                enCurrL += Th[e].area * pow(S, 0.5 * pCurr);
+            }}
+            enCurrL /= pCurr;
+            resL = vResL(0, VhL);
+            resL = resL .* freeM;
+            resNormL = resL.linfty;
+            if (resNormL < tol) {{
+                convL = true;
+                stopReasonL = "residual_met";
+            }} else {{
+                convL = false;
+                stopReasonL = "small_step_high_res";
+            }}
+            break;
+        }}
+    }}
+
+    if (!convL && stopReasonL == "max_iter") {{
+        tmpL[] = vSol[];
+        gxL = dx(tmpL); gyL = dy(tmpL);
+        enCurrL = 0.0;
+        for (int e = 0; e < Th.nt; ++e) {{
+            real twoF, g2F1, g2F2, hf11, hf12, hf22;
+            evalAniso(gxL[][e], gyL[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
+            real S = twoF + eps*eps;
+            real sp2 = pow(S, sp2ExpL);
+            q1L[][e] = 0.5 * sp2 * g2F1;
+            q2L[][e] = 0.5 * sp2 * g2F2;
+            enCurrL += Th[e].area * pow(S, 0.5 * pCurr);
+        }}
+        enCurrL /= pCurr;
+        resL = vResL(0, VhL);
+        resL = resL .* freeM;
+        resNormL = resL.linfty;
+        if (resNormL < tol) {{
+            convL = true;
+            stopReasonL = "residual_met";
+        }}
+    }}
+
+    cout << "[DIAG]|" << phaseTag << "|" << pCurr << "|" << itL << "|" << resNormL
+         << "|" << convL << "|" << Th.nt << "|" << stopReasonL
+         << "|" << stepNormL << "|" << enCurrL << endl;
+}} // EOM
+
+fespace Vh(Th, P1);
+Vh v, u, uAdapt, w;
 
 varf vInMask(uu, ww)  = on(1, uu = 1);
 varf vOutMask(uu, ww) = on(2, uu = 1);
@@ -115,45 +365,20 @@ real[int] freeMask(Vh.ndof);
 freeMask = 1.0;
 freeMask -= bndMask;
 
-varf vRes(uu, ww) = int2d(Th)(q1*dx(ww) + q2*dy(ww));
-varf vHess(ddu, ww) =
-    int2d(Th)((k11*dx(ddu) + k12*dy(ddu))*dx(ww) + (k12*dx(ddu) + k22*dy(ddu))*dy(ww))
-  + on(1, 2, ddu = 0);
-
-func real evalEnergy(real[int] &vecArr, real pCurr) {{
-    Vh tmp; tmp[] = vecArr;
-    Ph lgx = dx(tmp), lgy = dy(tmp);
-    real en = 0.0;
-    for (int e = 0; e < Th.nt; ++e) {{
-        real twoF, g2F1, g2F2, hf11, hf12, hf22;
-        evalAniso(lgx[][e], lgy[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
-        en += Th[e].area * pow(twoF + eps*eps, 0.5 * pCurr);
+// Exportar malla inicial con etiquetas exactas de mascara
+{{
+    ofstream fn("mesh_initial_nodes.csv");
+    fn.precision(15);
+    fn << "x,y,label\\n";
+    for (int i = 0; i < Th.nv; ++i) {{
+        int blab = (inMask[i] > 0.5) ? 1 : ((outMask[i] > 0.5) ? 2 : 0);
+        fn << Th(i).x << "," << Th(i).y << "," << blab << "\\n";
     }}
-    return en / pCurr;
-}}
-
-func real evalState(real[int] &vecArr, real pCurr, bool needHess) {{
-    Vh tmp; tmp[] = vecArr;
-    gx = dx(tmp);
-    gy = dy(tmp);
-    real en = 0.0;
-    real sp2Exp = 0.5 * (pCurr - 2.0);
+    ofstream ft("mesh_initial_tris.csv");
+    ft << "i0,i1,i2\\n";
     for (int e = 0; e < Th.nt; ++e) {{
-        real twoF, g2F1, g2F2, hf11, hf12, hf22;
-        evalAniso(gx[][e], gy[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
-        real S   = twoF + eps*eps;
-        real sp2 = pow(S, sp2Exp);
-        q1[][e]  = 0.5 * sp2 * g2F1;
-        q2[][e]  = 0.5 * sp2 * g2F2;
-        en      += Th[e].area * pow(S, 0.5 * pCurr);
-        if (needHess) {{
-            real c = (pCurr - 2.0) / (4.0 * S);
-            k11[][e] = sp2 * (hf11 + c * g2F1 * g2F1);
-            k12[][e] = sp2 * (hf12 + c * g2F1 * g2F2);
-            k22[][e] = sp2 * (hf22 + c * g2F2 * g2F2);
-        }}
+        ft << Th[e][0] << "," << Th[e][1] << "," << Th[e][2] << "\\n";
     }}
-    return en / pCurr;
 }}
 
 // Semilla inicial armonica (p = 2 isotropico)
@@ -163,8 +388,7 @@ solve HarmonicSeed(v, w, solver = UMFPACK) =
   + on(2, v = 0);
 
 real[int] pList = [{p_str}];
-real pPrev = pList[0];
-real[int] res(Vh.ndof), resTrial(Vh.ndof), rhs(Vh.ndof), vSave(Vh.ndof);
+real pPrev = 2.0;
 
 for (int kp = 0; kp < pList.n; ++kp) {{
     real p = pList[kp];
@@ -185,98 +409,51 @@ for (int kp = 0; kp < pList.n; ++kp) {{
         }}
     }}
 
-    int iterCount = 0;
-    bool converged = false;
-    real resNorm = 1e30;
-
-    for (int iter = 1; iter <= maxIter; ++iter) {{
-        iterCount = iter;
-        real enCurr = evalState(v[], p, true);
-        res = vRes(0, Vh);
-        res = res .* freeMask;
-        resNorm = res.linfty;
-        if (resNorm < tol) {{
-            converged = true;
-            break;
-        }}
-
-        matrix H = vHess(Vh, Vh, solver = UMFPACK, tgv = -1);
-        rhs = -res;
-        du[] = H^-1 * rhs;
-        du[] = du[] .* freeMask;
-
-        real stepNorm = du[].linfty;
-        real slope    = (res' * du[]);
-        real enTol    = 1e-13 * max(1.0, abs(enCurr));
-        real alpha    = 1.0;
-        vSave = v[];
-
-        if (-slope <= enTol) {{
-            v[] = vSave + du[];
-            evalState(v[], p, false);
-            resTrial = vRes(0, Vh);
-            resTrial = resTrial .* freeMask;
-            if (resTrial.linfty > resNorm) {{
-                while (alpha > 1e-6) {{
-                    v[] = vSave + alpha * du[];
-                    if (evalEnergy(v[], p) <= enCurr + 1e-4 * alpha * slope) break;
-                    alpha *= 0.5;
-                }}
-            }}
-        }} else {{
-            while (alpha > 1e-6) {{
-                v[] = vSave + alpha * du[];
-                if (evalEnergy(v[], p) <= enCurr + 1e-4 * alpha * slope) break;
-                alpha *= 0.5;
-            }}
-        }}
-
-        v[] = vSave + alpha * du[];
-        if (alpha >= 0.5 && stepNorm < tol) {{
-            converged = true;
-            break;
-        }}
-    }}
-
-    if (resNorm >= tol) {{
-        evalState(v[], p, false);
-        res = vRes(0, Vh);
-        res = res .* freeMask;
-        resNorm = res.linfty;
-        if (resNorm < tol) converged = true;
-    }}
-
-    cout << "[DIAG]|initial|" << p << "|" << iterCount << "|" << resNorm
-         << "|" << converged << "|" << Th.nt << endl;
+    runNewtonPhase("initial", p, v, freeMask)
     pPrev = p;
 }}
 
 real pFinal = pPrev;
 
-// Transformacion de Moser nodal inicial
+// Transformacion de Moser nodal (u visual) + campo recortado para adaptmesh (uAdapt)
 {{
     real posMin = 1.0;
     for (int i = 0; i < Vh.ndof; ++i) {{
         if (freeMask[i] > 0.5 && v[][i] > 0.0 && v[][i] < posMin) posMin = v[][i];
     }}
+    posMin = max(1e-300, posMin);
     real clipLow = 0.5 * posMin;
+    real uCap = (1.0 - pFinal) * log(posMin);
     for (int i = 0; i < Vh.ndof; ++i) {{
-        if (inMask[i] > 0.5) u[][i] = 0.0;
-        else u[][i] = (1.0 - pFinal) * log(max(clipLow, min(1.0, v[][i])));
+        if (inMask[i] > 0.5) {{
+            u[][i] = 0.0;
+            uAdapt[][i] = 0.0;
+        }} else if (outMask[i] > 0.5) {{
+            u[][i] = (1.0 - pFinal) * log(clipLow);
+            uAdapt[][i] = uCap;
+        }} else {{
+            real vVal = min(1.0, v[][i]);
+            u[][i] = (1.0 - pFinal) * log(max(clipLow, vVal));
+            uAdapt[][i] = (vVal > 0.0) ? min(uCap, (1.0 - pFinal) * log(vVal)) : uCap;
+        }}
     }}
 }}
 cout << "[TIME]|initial|" << (clock() - tStart) << endl;
 {analytic_block_init}
 
-// Pasadas de adaptmesh anisotropo guiadas por [u, v]
+// Pasadas de adaptmesh anisotropo guiadas por [uAdapt, v]
+real[int] inMaskFinal = inMask;
+real[int] outMaskFinal = outMask;
+real[int] freeMaskFinal = freeMask;
+
 for (int ipass = 1; ipass <= adaptPasses; ++ipass) {{
     real tPass = clock();
-    Th = adaptmesh(Th, [u, v], err = adaptErr, hmin = adaptHmin, hmax = adaptHmax, nbvx = adaptNbvx);
+    Th = adaptmesh(Th, [uAdapt, v], err = adaptErr, hmin = adaptHmin, hmax = adaptHmax, nbvx = adaptNbvx);
     cout << "[MESH]|adapt_" << ipass << "|" << Th.nv << "|" << Th.nt << endl;
 
-    Vh vA = v;
-    Vh uA, duA;
-    Ph gxA, gyA, q1A, q2A, k11A, k12A, k22A;
+    Vh vLin = v;
+    Vh uInterp = u;
+    Vh vExp, uA, uAdaptA;
 
     varf vInA(uu, ww)  = on(1, uu = 1);
     varf vOutA(uu, ww) = on(2, uu = 1);
@@ -289,142 +466,88 @@ for (int ipass = 1; ipass <= adaptPasses; ++ipass) {{
     freeMaskA -= bndMaskA;
 
     for (int i = 0; i < Vh.ndof; ++i) {{
-        if (inMaskA[i] > 0.5) vA[][i] = 1.0;
-        else if (outMaskA[i] > 0.5) vA[][i] = 0.0;
-        else vA[][i] = max(0.0, min(1.0, vA[][i]));
-    }}
-
-    varf vResA(uu, ww) = int2d(Th)(q1A*dx(ww) + q2A*dy(ww));
-    varf vHessA(ddu, ww) =
-        int2d(Th)((k11A*dx(ddu) + k12A*dy(ddu))*dx(ww) + (k12A*dx(ddu) + k22A*dy(ddu))*dy(ww))
-      + on(1, 2, ddu = 0);
-
-    real[int] resA(Vh.ndof), resTrialA(Vh.ndof), rhsA(Vh.ndof), vSaveA(Vh.ndof);
-    real sp2ExpA = 0.5 * (pFinal - 2.0);
-    int iterA = 0;
-    bool convA = false;
-    real resNormA = 1e30;
-
-    for (int iter = 1; iter <= maxIter; ++iter) {{
-        iterA = iter;
-        gxA = dx(vA); gyA = dy(vA);
-        real enCurr = 0.0;
-        for (int e = 0; e < Th.nt; ++e) {{
-            real twoF, g2F1, g2F2, hf11, hf12, hf22;
-            evalAniso(gxA[][e], gyA[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
-            real S   = twoF + eps*eps;
-            real sp2 = pow(S, sp2ExpA);
-            q1A[][e] = 0.5 * sp2 * g2F1;
-            q2A[][e] = 0.5 * sp2 * g2F2;
-            real c   = (pFinal - 2.0) / (4.0 * S);
-            k11A[][e] = sp2 * (hf11 + c * g2F1 * g2F1);
-            k12A[][e] = sp2 * (hf12 + c * g2F1 * g2F2);
-            k22A[][e] = sp2 * (hf22 + c * g2F2 * g2F2);
-            enCurr   += Th[e].area * pow(S, 0.5 * pFinal);
-        }}
-        enCurr /= pFinal;
-
-        resA = vResA(0, Vh);
-        resA = resA .* freeMaskA;
-        resNormA = resA.linfty;
-        if (resNormA < tol) {{ convA = true; break; }}
-
-        matrix HA = vHessA(Vh, Vh, solver = UMFPACK, tgv = -1);
-        rhsA = -resA;
-        duA[] = HA^-1 * rhsA;
-        duA[] = duA[] .* freeMaskA;
-
-        real stepNorm = duA[].linfty;
-        real slope    = (resA' * duA[]);
-        real enTol    = 1e-13 * max(1.0, abs(enCurr));
-        real alpha    = 1.0;
-        vSaveA = vA[];
-
-        if (-slope <= enTol) {{
-            vA[] = vSaveA + duA[];
-            gxA = dx(vA); gyA = dy(vA);
-            for (int e = 0; e < Th.nt; ++e) {{
-                real twoF, g2F1, g2F2, hf11, hf12, hf22;
-                evalAniso(gxA[][e], gyA[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
-                real sp2 = pow(twoF + eps*eps, sp2ExpA);
-                q1A[][e] = 0.5 * sp2 * g2F1;
-                q2A[][e] = 0.5 * sp2 * g2F2;
-            }}
-            resTrialA = vResA(0, Vh);
-            resTrialA = resTrialA .* freeMaskA;
-            if (resTrialA.linfty > resNormA) {{
-                while (alpha > 1e-6) {{
-                    vA[] = vSaveA + alpha * duA[];
-                    gxA = dx(vA); gyA = dy(vA);
-                    real enT = 0.0;
-                    for (int e = 0; e < Th.nt; ++e) {{
-                        real twoF, g2F1, g2F2, hf11, hf12, hf22;
-                        evalAniso(gxA[][e], gyA[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
-                        enT += Th[e].area * pow(twoF + eps*eps, 0.5 * pFinal);
-                    }}
-                    if (enT / pFinal <= enCurr + 1e-4 * alpha * slope) break;
-                    alpha *= 0.5;
-                }}
-            }}
+        if (inMaskA[i] > 0.5) {{
+            vLin[][i] = 1.0;
+            vExp[][i] = 1.0;
+        }} else if (outMaskA[i] > 0.5) {{
+            vLin[][i] = 0.0;
+            vExp[][i] = 0.0;
         }} else {{
-            while (alpha > 1e-6) {{
-                vA[] = vSaveA + alpha * duA[];
-                gxA = dx(vA); gyA = dy(vA);
-                real enT = 0.0;
-                for (int e = 0; e < Th.nt; ++e) {{
-                    real twoF, g2F1, g2F2, hf11, hf12, hf22;
-                    evalAniso(gxA[][e], gyA[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
-                    enT += Th[e].area * pow(twoF + eps*eps, 0.5 * pFinal);
-                }}
-                if (enT / pFinal <= enCurr + 1e-4 * alpha * slope) break;
-                alpha *= 0.5;
-            }}
+            vLin[][i] = max(0.0, min(1.0, vLin[][i]));
+            vExp[][i] = max(0.0, min(1.0, exp(uInterp[][i] / (1.0 - pFinal))));
         }}
-        vA[] = vSaveA + alpha * duA[];
-        if (alpha >= 0.5 && stepNorm < tol) {{ convA = true; break; }}
     }}
 
-    if (resNormA >= tol) {{
-        gxA = dx(vA); gyA = dy(vA);
-        for (int e = 0; e < Th.nt; ++e) {{
-            real twoF, g2F1, g2F2, hf11, hf12, hf22;
-            evalAniso(gxA[][e], gyA[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
-            real sp2 = pow(twoF + eps*eps, sp2ExpA);
-            q1A[][e] = 0.5 * sp2 * g2F1;
-            q2A[][e] = 0.5 * sp2 * g2F2;
-        }}
-        resA = vResA(0, Vh);
-        resA = resA .* freeMaskA;
-        resNormA = resA.linfty;
-        if (resNormA < tol) convA = true;
-    }}
+    real enLin = evalEnergy(vLin[], pFinal);
+    real enExp = evalEnergy(vExp[], pFinal);
+    Vh vA = (enExp < enLin) ? vExp : vLin;
+
+    string tagA = "adapt_" + ipass;
+    runNewtonPhase(tagA, pFinal, vA, freeMaskA)
 
     real posMinA = 1.0;
     for (int i = 0; i < Vh.ndof; ++i) {{
         if (freeMaskA[i] > 0.5 && vA[][i] > 0.0 && vA[][i] < posMinA) posMinA = vA[][i];
     }}
+    posMinA = max(1e-300, posMinA);
     real clipLowA = 0.5 * posMinA;
+    real uCapA = (1.0 - pFinal) * log(posMinA);
     for (int i = 0; i < Vh.ndof; ++i) {{
-        if (inMaskA[i] > 0.5) uA[][i] = 0.0;
-        else uA[][i] = (1.0 - pFinal) * log(max(clipLowA, min(1.0, vA[][i])));
+        if (inMaskA[i] > 0.5) {{
+            uA[][i] = 0.0;
+            uAdaptA[][i] = 0.0;
+        }} else if (outMaskA[i] > 0.5) {{
+            uA[][i] = (1.0 - pFinal) * log(clipLowA);
+            uAdaptA[][i] = uCapA;
+        }} else {{
+            real vVal = min(1.0, vA[][i]);
+            uA[][i] = (1.0 - pFinal) * log(max(clipLowA, vVal));
+            uAdaptA[][i] = (vVal > 0.0) ? min(uCapA, (1.0 - pFinal) * log(vVal)) : uCapA;
+        }}
     }}
 
     v = vA;
     u = uA;
+    uAdapt = uAdaptA;
+    inMaskFinal.resize(Vh.ndof); inMaskFinal = inMaskA;
+    outMaskFinal.resize(Vh.ndof); outMaskFinal = outMaskA;
+    freeMaskFinal.resize(Vh.ndof); freeMaskFinal = freeMaskA;
 
-    cout << "[DIAG]|adapt_" << ipass << "|" << pFinal << "|" << iterA << "|" << resNormA
-         << "|" << convA << "|" << Th.nt << endl;
     cout << "[TIME]|adapt_" << ipass << "|" << (clock() - tPass) << endl;
 }}
 {analytic_block_final}
 
-// Exportar solucion final (CSV + VTK)
+// Diagnostico de regularizacion y principio del maximo discreto en malla final
+{{
+    fespace PhF(Th, P0);
+    PhF gxF = dx(v), gyF = dy(v);
+    real areaTot = 0.0, areaReg = 0.0;
+    for (int e = 0; e < Th.nt; ++e) {{
+        real twoF, g2F1, g2F2, hf11, hf12, hf22;
+        evalAniso(gxF[][e], gyF[][e], twoF, g2F1, g2F2, hf11, hf12, hf22);
+        areaTot += Th[e].area;
+        if (sqrt(max(0.0, twoF)) <= eps) areaReg += Th[e].area;
+    }}
+    real fracReg = (areaTot > 0.0) ? (areaReg / areaTot) : 0.0;
+    real vMinPos = 1.0;
+    int nViol = 0;
+    for (int i = 0; i < Vh.ndof; ++i) {{
+        if (freeMaskFinal[i] > 0.5) {{
+            if (v[][i] <= 0.0 || v[][i] > 1.0) nViol += 1;
+            if (v[][i] > 0.0 && v[][i] < vMinPos) vMinPos = v[][i];
+        }}
+    }}
+    cout << "[REG]|" << fracReg << "|" << vMinPos << "|" << nViol << endl;
+}}
+
+// Exportar solucion final (CSV con etiquetas exactas de mascara + VTK)
 {{
     ofstream fs("solution_nodes.csv");
     fs.precision(15);
     fs << "x,y,v,u,boundary_label\\n";
     for (int i = 0; i < Th.nv; ++i) {{
-        fs << Th(i).x << "," << Th(i).y << "," << v[][i] << "," << u[][i] << "," << Th(i).label << "\\n";
+        int blab = (inMaskFinal[i] > 0.5) ? 1 : ((outMaskFinal[i] > 0.5) ? 2 : 0);
+        fs << Th(i).x << "," << Th(i).y << "," << v[][i] << "," << u[][i] << "," << blab << "\\n";
     }}
     ofstream ft("solution_tris.csv");
     ft << "i0,i1,i2\\n";

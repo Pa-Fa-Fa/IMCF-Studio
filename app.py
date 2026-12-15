@@ -14,13 +14,14 @@ import numpy as np
 from nicegui import app, ui
 
 from core.anisotropy import analyze_anisotropy
-from core.geometry import sample_shape, validate_geometry
+from core.geometry import sample_shape, shape_centroid, validate_geometry
 from core.models import AnisoConfig, PlotConfig, RunConfig, ShapeConfig, SolverConfig
+from core.plotting import _load_mesh_csv, render_solution_plot
 from core.presets import (
     builtin_presets,
     delete_custom_preset,
     list_runs,
-    load_custom_presets,
+    load_custom_presets_safe,
     save_custom_preset,
 )
 from core.runner import find_freefem, rerender_plots, run_simulation
@@ -28,9 +29,9 @@ from core.runner import find_freefem, rerender_plots, run_simulation
 STUDIO_DIR = Path(__file__).resolve().parent
 RUNS_ROOT = STUDIO_DIR / "runs"
 PRESETS_FILE = STUDIO_DIR / "presets.json"
+CMP_CACHE_DIR = RUNS_ROOT / "_cmp_cache"
 RUNS_ROOT.mkdir(parents=True, exist_ok=True)
 
-# Expose generated plots and export files via static route
 app.add_static_files("/runs", str(RUNS_ROOT))
 
 SHAPE_LABELS = {
@@ -90,6 +91,14 @@ THEMES = {
 }
 
 
+def _num_val(ctrl: Any, default: float) -> float:
+    return default if ctrl.value is None else float(ctrl.value)
+
+
+def _int_val(ctrl: Any, default: int) -> int:
+    return default if ctrl.value is None else int(ctrl.value)
+
+
 def _pts_to_svg_poly(pts: np.ndarray, to_px) -> str:
     coords = [f"{to_px(float(x), float(y))[0]:.2f},{to_px(float(x), float(y))[1]:.2f}" for x, y in pts]
     return " ".join(coords)
@@ -103,7 +112,7 @@ def _build_domain_svg(
     valid: bool,
     size: int = 440,
 ) -> tuple[str, dict[str, float]]:
-    """Build crisp SVG preview of E_0 inside Omega and return (svg_str, transform_meta)."""
+    """Build inner SVG markup (for ui.interactive_image) of E_0 inside Omega and return (svg_inner, meta)."""
     all_pts = omega_pts if len(e0_pts) == 0 else (np.vstack([omega_pts, e0_pts]) if len(omega_pts) > 0 else e0_pts)
     if len(all_pts) == 0:
         x_min, x_max, y_min, y_max = -2.5, 2.5, -2.5, 2.5
@@ -143,8 +152,7 @@ def _build_domain_svg(
         grid_lines.append(f'<text x="14" y="{py+3:.1f}" font-size="10" fill="#94a3b8" text-anchor="middle">{gy0:g}</text>')
         gy0 += step
 
-    ax_x, _ = to_px(0.0, 0.0)
-    _, ax_y = to_px(0.0, 0.0)
+    ax_x, ax_y = to_px(0.0, 0.0)
     axes_svg = ""
     if x_min <= 0 <= x_max:
         axes_svg += f'<line x1="{ax_x:.1f}" y1="{margin}" x2="{ax_x:.1f}" y2="{size-margin}" stroke="#94a3b8" stroke-opacity="0.45" stroke-width="1.2"/>'
@@ -169,26 +177,24 @@ def _build_domain_svg(
         f'<line x1="{cx_px:.1f}" y1="{cy_px-7:.1f}" x2="{cx_px:.1f}" y2="{cy_px+7:.1f}" stroke="#facc15" stroke-width="1.5"/>'
     )
 
-    svg = (
-        f'<svg viewBox="0 0 {size} {size}" width="{size}" height="{size}" xmlns="http://www.w3.org/2000/svg">'
+    inner_svg = (
         f'<rect x="0" y="0" width="{size}" height="{size}" rx="12" fill="rgba(15,23,42,0.18)"/>'
         f'{"".join(grid_lines)}{axes_svg}{om_poly}{e0_poly}{cross_svg}'
-        f'</svg>'
     )
     meta = {"x_min": x_min, "x_max": x_max, "y_min": y_min, "y_max": y_max, "margin": margin, "size": float(size), "scale": scale}
-    return svg, meta
+    return inner_svg, meta
 
 
-def _build_wulff_svg(wulff_pts: np.ndarray, valid: bool, size: int = 320) -> str:
+def _build_wulff_svg(wulff_pts: np.ndarray, valid: bool, size: int = 260) -> str:
     if not valid or len(wulff_pts) < 3:
         return (
             f'<svg viewBox="0 0 {size} {size}" width="{size}" height="{size}" xmlns="http://www.w3.org/2000/svg">'
             f'<rect x="0" y="0" width="{size}" height="{size}" rx="12" fill="rgba(239,68,68,0.12)"/>'
-            f'<text x="{size/2}" y="{size/2}" fill="#ef4444" font-size="13" text-anchor="middle">Forma de Wulff inválida</text>'
+            f'<text x="{size/2}" y="{size/2}" fill="#ef4444" font-size="12" text-anchor="middle">Forma de Wulff inválida</text>'
             f'</svg>'
         )
     max_abs = max(float(np.max(np.abs(wulff_pts))), 1.0) * 1.2
-    margin = 26.0
+    margin = 22.0
     scale = (size - 2 * margin) / (2 * max_abs)
 
     def to_px(wx: float, wy: float) -> tuple[float, float]:
@@ -201,7 +207,38 @@ def _build_wulff_svg(wulff_pts: np.ndarray, valid: bool, size: int = 320) -> str
         f'<rect x="0" y="0" width="{size}" height="{size}" rx="12" fill="rgba(15,23,42,0.18)"/>'
         f'<line x1="{ax_x:.1f}" y1="{margin}" x2="{ax_x:.1f}" y2="{size-margin}" stroke="#94a3b8" stroke-opacity="0.45"/>'
         f'<line x1="{margin}" y1="{ax_y:.1f}" x2="{size-margin}" y2="{ax_y:.1f}" stroke="#94a3b8" stroke-opacity="0.45"/>'
-        f'<polygon points="{pts_str}" fill="#6366f1" fill-opacity="0.24" stroke="#818cf8" stroke-width="2.6"/>'
+        f'<polygon points="{pts_str}" fill="#6366f1" fill-opacity="0.24" stroke="#818cf8" stroke-width="2.4"/>'
+        f'</svg>'
+    )
+
+
+def _build_polar_phi_svg(phi_s1: np.ndarray, valid: bool, size: int = 260) -> str:
+    if not valid or len(phi_s1) < 3:
+        return (
+            f'<svg viewBox="0 0 {size} {size}" width="{size}" height="{size}" xmlns="http://www.w3.org/2000/svg">'
+            f'<rect x="0" y="0" width="{size}" height="{size}" rx="12" fill="rgba(239,68,68,0.12)"/>'
+            f'<text x="{size/2}" y="{size/2}" fill="#ef4444" font-size="12" text-anchor="middle">Perfil Φ(θ) inválido</text>'
+            f'</svg>'
+        )
+    th = np.linspace(0.0, 2.0 * np.pi, len(phi_s1), endpoint=False)
+    pts = np.column_stack([phi_s1 * np.cos(th), phi_s1 * np.sin(th)])
+    max_abs = max(float(np.max(np.abs(pts))), 1.0) * 1.2
+    margin = 22.0
+    scale = (size - 2 * margin) / (2 * max_abs)
+
+    def to_px(wx: float, wy: float) -> tuple[float, float]:
+        return margin + (wx + max_abs) * scale, size - margin - (wy + max_abs) * scale
+
+    ax_x, ax_y = to_px(0.0, 0.0)
+    unit_r = 1.0 * scale
+    pts_str = _pts_to_svg_poly(pts, to_px)
+    return (
+        f'<svg viewBox="0 0 {size} {size}" width="{size}" height="{size}" xmlns="http://www.w3.org/2000/svg">'
+        f'<rect x="0" y="0" width="{size}" height="{size}" rx="12" fill="rgba(15,23,42,0.18)"/>'
+        f'<circle cx="{ax_x:.1f}" cy="{ax_y:.1f}" r="{unit_r:.1f}" fill="none" stroke="#94a3b8" stroke-dasharray="4 3" stroke-opacity="0.45"/>'
+        f'<line x1="{ax_x:.1f}" y1="{margin}" x2="{ax_x:.1f}" y2="{size-margin}" stroke="#94a3b8" stroke-opacity="0.45"/>'
+        f'<line x1="{margin}" y1="{ax_y:.1f}" x2="{size-margin}" y2="{ax_y:.1f}" stroke="#94a3b8" stroke-opacity="0.45"/>'
+        f'<polygon points="{pts_str}" fill="#14b8a6" fill-opacity="0.22" stroke="#2dd4bf" stroke-width="2.4"/>'
         f'</svg>'
     )
 
@@ -217,19 +254,40 @@ def _text_to_vertices(text: str) -> list[list[float]]:
         if not line:
             continue
         parts = [p.strip() for p in line.replace(";", ",").split(",") if p.strip()]
-        if len(parts) >= 2:
-            out.append([float(parts[0]), float(parts[1])])
+        if len(parts) != 2:
+            raise ValueError(f"Fila de vértice inválida: {line!r}")
+        x, y = float(parts[0]), float(parts[1])
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise ValueError("Coordenada no finita en vértices.")
+        out.append([x, y])
     return out
+
+
+def _describe_config_diffs(cfg_a: dict[str, Any], cfg_b: dict[str, Any]) -> str:
+    diffs: list[str] = []
+    if cfg_a.get("omega") != cfg_b.get("omega"):
+        diffs.append(f"Ω ({cfg_a.get('omega', {}).get('kind')} vs {cfg_b.get('omega', {}).get('kind')})")
+    if cfg_a.get("e0") != cfg_b.get("e0"):
+        diffs.append(f"E₀ ({cfg_a.get('e0', {}).get('kind')} vs {cfg_b.get('e0', {}).get('kind')})")
+    if cfg_a.get("aniso") != cfg_b.get("aniso"):
+        diffs.append(f"Φ ({cfg_a.get('aniso', {}).get('kind')} vs {cfg_b.get('aniso', {}).get('kind')})")
+    sv_a, sv_b = cfg_a.get("solver", {}), cfg_b.get("solver", {})
+    sv_keys = [k for k in sv_a if sv_a.get(k) != sv_b.get(k)]
+    if sv_keys:
+        diffs.append("Solver: " + ", ".join(sv_keys))
+    return " · ".join(diffs) if diffs else "Configuraciones idénticas (solo difiere nombre/gráfica)"
 
 
 @ui.page("/")
 def main_page() -> None:
     presets_builtin = builtin_presets()
+    custom_presets, presets_warn = load_custom_presets_safe(PRESETS_FILE)
     state: dict[str, Any] = {
         "cfg": RunConfig.from_dict(presets_builtin[0].to_dict()),
-        "custom_presets": load_custom_presets(PRESETS_FILE),
+        "custom_presets": custom_presets,
         "active_run": None,
         "running": False,
+        "loading": False,
         "cancel_event": None,
         "svg_meta": {},
         "nonce": 0,
@@ -280,6 +338,8 @@ def main_page() -> None:
             ).props("dense outlined options-dense").classes("w-72")
 
             save_preset_btn = ui.button("Guardar Preset", icon="bookmark_add").props("flat dense")
+            del_preset_btn = ui.button("Borrar Preset", icon="delete_outline", color="negative").props("flat dense")
+            del_preset_btn.disable()
             export_json_btn = ui.button("Exportar JSON", icon="download").props("flat dense")
             import_json_btn = ui.button("Importar JSON", icon="upload").props("flat dense")
 
@@ -294,12 +354,10 @@ def main_page() -> None:
             cancel_btn = ui.button("Cancelar", icon="stop", color="negative").props("flat dense")
             cancel_btn.disable()
 
-    # Check FreeFEM availability badge in footer/header info
     try:
-        ff_path = str(find_freefem())
+        find_freefem()
         ff_ok = True
-    except FileNotFoundError as exc:
-        ff_path = str(exc)
+    except FileNotFoundError:
         ff_ok = False
 
     # ------------------------------------------------------------------
@@ -308,20 +366,25 @@ def main_page() -> None:
     with ui.row().classes("w-full no-wrap gap-4 p-4 items-start").style("min-height: calc(100vh - 76px);"):
         # ================= LEFT SIDEBAR (CONTROLS) =================
         with ui.card().classes("w-[430px] shrink-0 p-3 shadow-lg"):
-            ui.input(
+            ui_refs: dict[str, Any] = {}
+
+            def on_name_change(e) -> None:
+                if state["loading"]:
+                    return
+                state["cfg"].name = e.value or "Simulacion"
+
+            name_in = ui.input(
                 label="Nombre de la ejecución",
                 value=state["cfg"].name,
-                on_change=lambda e: setattr(state["cfg"], "name", e.value or "Simulacion"),
+                on_change=on_name_change,
             ).props("dense outlined").classes("w-full mb-2")
+            ui_refs["name"] = name_in
 
             with ui.tabs().classes("w-full text-xs") as cfg_tabs:
                 tab_geom = ui.tab("Geometría", icon="category")
                 tab_aniso = ui.tab("Anisotropía", icon="hexagon")
                 tab_solver = ui.tab("Solver", icon="tune")
                 tab_plot = ui.tab("Gráficas", icon="palette")
-
-            # Keep references to UI controls for preset loading
-            ui_refs: dict[str, Any] = {}
 
             def build_shape_controls(prefix: str, title: str, shape: ShapeConfig) -> None:
                 ui.label(title).classes("text-sm font-semibold mt-1")
@@ -331,7 +394,7 @@ def main_page() -> None:
                     label="Tipo de figura",
                 ).props("dense outlined").classes("w-full")
 
-                with ui.row().classes("w-full gap-2"):
+                with ui.row().classes("w-full gap-2") as center_row:
                     cx_in = ui.number("cx", value=shape.cx, step=0.1, format="%.3f").props("dense outlined").classes("flex-1")
                     cy_in = ui.number("cy", value=shape.cy, step=0.1, format="%.3f").props("dense outlined").classes("flex-1")
 
@@ -352,16 +415,17 @@ def main_page() -> None:
                 th_in = ui.number("Rotación θ (°)", value=shape.theta_deg, step=5.0, format="%.1f").props("dense outlined").classes("w-full")
 
                 with ui.column().classes("w-full gap-1") as param_col:
-                    xe_in = ui.input("x(t) [t ∈ 0..2π]", value=shape.x_expr).props("dense outlined").classes("w-full")
-                    ye_in = ui.input("y(t) [t ∈ 0..2π]", value=shape.y_expr).props("dense outlined").classes("w-full")
+                    xe_in = ui.input("x(t) [t ∈ 0..2π]", value=shape.x_expr).props("dense outlined debounce=400").classes("w-full")
+                    ye_in = ui.input("y(t) [t ∈ 0..2π]", value=shape.y_expr).props("dense outlined debounce=400").classes("w-full")
 
                 verts_in = ui.textarea(
                     "Vértices (x, y por línea)",
                     value=_vertices_to_text(shape.vertices),
-                ).props("dense outlined rows=4").classes("w-full font-mono text-xs")
+                ).props("dense outlined rows=4 debounce=400").classes("w-full font-mono text-xs")
 
                 def sync_visibility() -> None:
                     k = kind_sel.value
+                    center_row.set_visibility(k != "vertices")
                     r_in.set_visibility(k in {"disk", "polygon", "smooth_polygon"})
                     ell_row.set_visibility(k == "ellipse")
                     rect_row.set_visibility(k == "rectangle")
@@ -372,26 +436,30 @@ def main_page() -> None:
                     verts_in.set_visibility(k == "vertices")
 
                 def on_any_change(_=None) -> None:
+                    if state["loading"]:
+                        return
                     sh: ShapeConfig = getattr(state["cfg"], prefix)
                     sh.kind = str(kind_sel.value)
-                    sh.cx = float(cx_in.value or 0.0)
-                    sh.cy = float(cy_in.value or 0.0)
-                    sh.r = float(r_in.value or 0.5)
-                    sh.rx = float(rx_in.value or 0.5)
-                    sh.ry = float(ry_in.value or 0.4)
-                    sh.width = float(w_in.value or 1.0)
-                    sh.height = float(h_in.value or 1.0)
-                    sh.n_sides = max(3, int(ns_in.value or 6))
-                    sh.q_smooth = max(1.0, float(qs_in.value or 10.0))
-                    sh.theta_deg = float(th_in.value or 0.0)
-                    sh.x_expr = str(xe_in.value or "cos(t)")
-                    sh.y_expr = str(ye_in.value or "sin(t)")
-                    try:
-                        parsed_v = _text_to_vertices(str(verts_in.value or ""))
-                        if len(parsed_v) >= 3:
+                    sh.cx = _num_val(cx_in, 0.0)
+                    sh.cy = _num_val(cy_in, 0.0)
+                    sh.r = max(1e-4, _num_val(r_in, 0.5))
+                    sh.rx = max(1e-4, _num_val(rx_in, 0.5))
+                    sh.ry = max(1e-4, _num_val(ry_in, 0.4))
+                    sh.width = max(1e-4, _num_val(w_in, 1.0))
+                    sh.height = max(1e-4, _num_val(h_in, 1.0))
+                    sh.n_sides = max(3, _int_val(ns_in, 6))
+                    sh.q_smooth = max(1.0, _num_val(qs_in, 10.0))
+                    sh.theta_deg = _num_val(th_in, 0.0)
+                    sh.x_expr = str(xe_in.value) if xe_in.value is not None else "cos(t)"
+                    sh.y_expr = str(ye_in.value) if ye_in.value is not None else "sin(t)"
+                    if sh.kind == "vertices":
+                        try:
+                            parsed_v = _text_to_vertices(str(verts_in.value or ""))
                             sh.vertices = parsed_v
-                    except ValueError:
-                        pass
+                        except ValueError as exc:
+                            geom_badge.set_text(f"Vértices inválidos: {exc}")
+                            geom_badge.classes(replace="text-xs font-medium text-rose-400")
+                            return
                     sync_visibility()
                     refresh_previews()
 
@@ -440,7 +508,7 @@ def main_page() -> None:
                     an_expr = ui.textarea(
                         "Expresión Φ(g1, g2) (sintaxis Python/SymPy)",
                         value=an.expr,
-                    ).props("dense outlined rows=3").classes("w-full font-mono text-xs")
+                    ).props("dense outlined rows=3 debounce=450").classes("w-full font-mono text-xs")
                     an_status = ui.label("").classes("text-xs whitespace-pre-wrap")
 
                     def sync_aniso_vis() -> None:
@@ -451,15 +519,17 @@ def main_page() -> None:
                         an_expr.set_visibility(k == "symbolic")
 
                     def on_aniso_change(_=None) -> None:
+                        if state["loading"]:
+                            return
                         a_cfg = state["cfg"].aniso
                         a_cfg.kind = str(an_kind.value)
-                        a_cfg.a = float(an_a.value or 1.0)
-                        a_cfg.b = float(an_b.value or 1.0)
-                        a_cfg.n_sides = max(4, int(an_ns.value or 6))
-                        a_cfg.q = max(2, int(an_q.value or 8))
-                        a_cfg.sigma = float(an_sig.value or 0.05)
-                        a_cfg.theta_deg = float(an_th.value or 0.0)
-                        a_cfg.expr = str(an_expr.value or "sqrt(g1**2 + g2**2)")
+                        a_cfg.a = max(1e-4, _num_val(an_a, 1.0))
+                        a_cfg.b = max(1e-4, _num_val(an_b, 1.0))
+                        a_cfg.n_sides = max(4, _int_val(an_ns, 6))
+                        a_cfg.q = max(2, _int_val(an_q, 8))
+                        a_cfg.sigma = max(1e-6, _num_val(an_sig, 0.05))
+                        a_cfg.theta_deg = _num_val(an_th, 0.0)
+                        a_cfg.expr = str(an_expr.value) if an_expr.value is not None else "sqrt(g1**2 + g2**2)"
                         sync_aniso_vis()
                         refresh_previews()
 
@@ -488,8 +558,8 @@ def main_page() -> None:
                     ).props("dense outlined").classes("w-full")
 
                     with ui.row().classes("w-full gap-2"):
-                        eps_in = ui.number("Regularización ε", value=sv.eps, format="%.2e").props("dense outlined").classes("flex-1")
-                        tol_in = ui.number("Tolerancia tol", value=sv.tol, format="%.2e").props("dense outlined").classes("flex-1")
+                        eps_in = ui.number("Regularización ε", value=sv.eps, min=1e-16, format="%.2e").props("dense outlined").classes("flex-1")
+                        tol_in = ui.number("Tolerancia tol", value=sv.tol, min=1e-16, format="%.2e").props("dense outlined").classes("flex-1")
 
                     with ui.row().classes("w-full gap-2"):
                         max_it_in = ui.number("Max iter Newton", value=sv.max_iter, min=5, max=200, step=5, format="%d").props("dense outlined").classes("flex-1")
@@ -505,28 +575,36 @@ def main_page() -> None:
 
                     with ui.row().classes("w-full gap-2"):
                         ad_hmin_in = ui.number("h_min", value=sv.adapt_hmin, min=0.0005, step=0.001, format="%.4f").props("dense outlined").classes("flex-1")
-                        ad_hmax_in = ui.number("h_max", value=sv.adapt_hmax, min=0.01, step=0.02, format="%.3f").props("dense outlined").classes("flex-1")
+                        ad_hmax_in = ui.number("h_max", value=sv.adapt_hmax, min=0.002, step=0.02, format="%.3f").props("dense outlined").classes("flex-1")
                         ad_nbvx_in = ui.number("Max vértices", value=sv.adapt_nbvx, min=2000, max=200000, step=5000, format="%d").props("dense outlined").classes("flex-1")
+                    solver_warn_lbl = ui.label("").classes("text-xs text-rose-400")
 
                     def on_solver_change(_=None) -> None:
+                        if state["loading"]:
+                            return
                         s_cfg = state["cfg"].solver
                         try:
                             plist = [float(x.strip()) for x in str(p_str_in.value or "").split(",") if x.strip()]
-                            plist = [p for p in plist if p > 1.0]
+                            plist = sorted({p for p in plist if math.isfinite(p) and p > 1.0}, reverse=True)
                             if plist:
                                 s_cfg.p_list = plist
+                                solver_warn_lbl.set_text("")
+                            else:
+                                solver_warn_lbl.set_text("pList debe contener al menos un valor > 1.0.")
                         except ValueError:
-                            pass
-                        s_cfg.eps = float(eps_in.value or 5e-10)
-                        s_cfg.tol = float(tol_in.value or 1e-11)
-                        s_cfg.max_iter = max(5, int(max_it_in.value or 40))
-                        s_cfg.nbnd = max(24, int(nbnd_in.value or 120))
-                        s_cfg.n_inner = max(24, int(ninn_in.value or 80))
-                        s_cfg.adapt_passes = max(0, min(3, int(ad_pass_in.value or 0)))
-                        s_cfg.adapt_err = max(1e-4, float(ad_err_in.value or 0.008))
-                        s_cfg.adapt_hmin = max(1e-4, float(ad_hmin_in.value or 0.003))
-                        s_cfg.adapt_hmax = max(0.01, float(ad_hmax_in.value or 0.10))
-                        s_cfg.adapt_nbvx = max(1000, int(ad_nbvx_in.value or 25000))
+                            solver_warn_lbl.set_text("Formato inválido en pList (usa comas, ej. 2.0, 1.5, 1.1).")
+                        s_cfg.eps = max(1e-16, _num_val(eps_in, 5e-10))
+                        s_cfg.tol = max(1e-16, _num_val(tol_in, 1e-11))
+                        s_cfg.max_iter = max(5, _int_val(max_it_in, 40))
+                        s_cfg.nbnd = max(24, _int_val(nbnd_in, 120))
+                        s_cfg.n_inner = max(24, _int_val(ninn_in, 80))
+                        s_cfg.adapt_passes = max(0, min(3, _int_val(ad_pass_in, 0)))
+                        s_cfg.adapt_err = max(1e-4, _num_val(ad_err_in, 0.008))
+                        s_cfg.adapt_hmin = max(1e-4, _num_val(ad_hmin_in, 0.003))
+                        s_cfg.adapt_hmax = max(1e-3, _num_val(ad_hmax_in, 0.10))
+                        if s_cfg.adapt_hmax <= s_cfg.adapt_hmin:
+                            solver_warn_lbl.set_text("Advertencia: h_max debe ser mayor que h_min.")
+                        s_cfg.adapt_nbvx = max(1000, _int_val(ad_nbvx_in, 25000))
 
                     for ctrl in (p_str_in, eps_in, tol_in, max_it_in, nbnd_in, ninn_in, ad_pass_in, ad_err_in, ad_hmin_in, ad_hmax_in, ad_nbvx_in):
                         ctrl.on_value_change(on_solver_change)
@@ -567,13 +645,15 @@ def main_page() -> None:
                         lvl_row.set_visibility(not bool(auto_lvl_sw.value))
 
                     def on_plot_change(_=None) -> None:
+                        if state["loading"]:
+                            return
                         pc = state["cfg"].plot
-                        pc.colormap = str(cmap_in.value or "turbo")
+                        pc.colormap = str(cmap_in.value) if cmap_in.value is not None else "turbo"
                         pc.auto_levels = bool(auto_lvl_sw.value)
-                        pc.t_min = float(tmin_in.value or 0.1)
-                        pc.t_max = float(tmax_in.value or 2.2)
-                        pc.n_contours = max(4, int(nc_in.value or 16))
-                        pc.slice_angle_deg = float(slice_ang_in.value or 0.0)
+                        pc.t_min = _num_val(tmin_in, 0.1)
+                        pc.t_max = _num_val(tmax_in, 2.2)
+                        pc.n_contours = max(4, _int_val(nc_in, 16))
+                        pc.slice_angle_deg = _num_val(slice_ang_in, 0.0)
                         pc.export_svg = bool(svg_sw.value)
                         pc.export_pdf = bool(pdf_sw.value)
                         sync_plot_vis()
@@ -597,8 +677,8 @@ def main_page() -> None:
         # ================= RIGHT WORKSPACE (6 TABS) =================
         with ui.card().classes("flex-1 min-w-0 p-3 shadow-lg"):
             with ui.row().classes("w-full items-center justify-between mb-1"):
-                ff_badge = ui.badge(
-                    f"FreeFEM++ listo" if ff_ok else "FreeFEM++ no detectado",
+                ui.badge(
+                    "FreeFEM++ listo" if ff_ok else "FreeFEM++ no detectado",
                     color="positive" if ff_ok else "negative",
                 )
                 geom_badge = ui.label("").classes("text-xs font-medium")
@@ -619,12 +699,17 @@ def main_page() -> None:
                             ui.label("Dominio Ω (azul) y Obstáculo inicial E₀ (negro/rojo)").classes("text-sm font-semibold")
                             ui.label("Haz clic en el lienzo para mover el centro (cx, cy) de E₀").classes("text-xs opacity-70 mb-1")
                             domain_img = ui.interactive_image(
+                                size=(440, 440),
                                 on_mouse=lambda e: on_domain_click(e),
                                 events=["click"],
-                            ).classes("rounded-xl border border-slate-600/30 cursor-crosshair")
-                        with ui.column().classes("items-center"):
-                            ui.label("Forma de Wulff 𝒲_Φ (dual Cahn–Hoffman)").classes("text-sm font-semibold mb-5")
-                            wulff_html = ui.html("")
+                            ).classes("w-[440px] h-[440px] rounded-xl border border-slate-600/30 cursor-crosshair")
+                        with ui.column().classes("items-center gap-3"):
+                            with ui.column().classes("items-center"):
+                                ui.label("Forma de Wulff 𝒲_Φ (dual Cahn–Hoffman)").classes("text-sm font-semibold")
+                                wulff_html = ui.html("")
+                            with ui.column().classes("items-center"):
+                                ui.label("Perfil polar de la anisotropía Φ(cos θ, sin θ)").classes("text-sm font-semibold")
+                                polar_html = ui.html("")
 
                 # --- TAB 2: SOLUCION ---
                 with ui.tab_panel(t_sol).classes("p-2 gap-3"):
@@ -641,6 +726,27 @@ def main_page() -> None:
                         dl_svg = ui.button("SVG", icon="polyline").props("outline dense")
                         dl_pdf = ui.button("PDF", icon="picture_as_pdf").props("outline dense")
                     dl_row.set_visibility(False)
+
+                    def _download_active(filename: str) -> None:
+                        meta = state.get("active_run")
+                        if not meta:
+                            return
+                        fpath = RUNS_ROOT / meta["run_id"] / filename
+                        if not fpath.exists():
+                            fpath = Path(meta["run_dir"]) / filename
+                        if fpath.exists():
+                            ui.download(str(fpath))
+                        else:
+                            ui.notify(f"Archivo no encontrado: {filename}", type="warning")
+
+                    dl_csv_n.on("click", lambda: _download_active("solution_nodes.csv"))
+                    dl_csv_t.on("click", lambda: _download_active("solution_tris.csv"))
+                    dl_vtk.on("click", lambda: _download_active("solution.vtu"))
+                    dl_edp.on("click", lambda: _download_active("solver.edp"))
+                    dl_cfg.on("click", lambda: _download_active("config.json"))
+                    dl_png.on("click", lambda: _download_active("solution_contours.png"))
+                    dl_svg.on("click", lambda: _download_active("solution_contours.svg"))
+                    dl_pdf.on("click", lambda: _download_active("solution_contours.pdf"))
 
                 # --- TAB 3: MALLAS ---
                 with ui.tab_panel(t_mesh).classes("p-2 gap-3"):
@@ -660,7 +766,9 @@ def main_page() -> None:
                         run_spinner = ui.spinner(size="sm")
                         run_spinner.set_visibility(False)
                         run_progress_lbl = ui.label("Listo para ejecutar.").classes("text-sm font-medium")
-                    console_log = ui.log(max_lines=600).classes("w-full h-64 font-mono text-xs")
+                    diag_warn_lbl = ui.label("").classes("text-xs text-amber-400 font-medium")
+                    imcf_summary_lbl = ui.label("").classes("text-xs text-cyan-300 font-mono whitespace-pre-wrap")
+                    console_log = ui.log(max_lines=600).classes("w-full h-60 font-mono text-xs")
                     diag_table = ui.table(
                         columns=[
                             {"name": "phase", "label": "Fase", "field": "phase", "align": "left"},
@@ -668,6 +776,7 @@ def main_page() -> None:
                             {"name": "iters", "label": "Iters", "field": "iters"},
                             {"name": "max_res", "label": "max |res|", "field": "max_res"},
                             {"name": "converged", "label": "Convergió", "field": "converged"},
+                            {"name": "stop_reason", "label": "Motivo parada", "field": "stop_reason"},
                             {"name": "nt", "label": "Triángulos", "field": "nt"},
                         ],
                         rows=[],
@@ -682,9 +791,10 @@ def main_page() -> None:
 
                     ui.separator().classes("my-2")
                     ui.label("Comparador lado a lado (Run A vs Run B)").classes("text-sm font-semibold")
-                    with ui.row().classes("w-full gap-3 items-center"):
-                        cmp_a_sel = ui.select(options={}, label="Run A").props("dense outlined").classes("flex-1")
-                        cmp_b_sel = ui.select(options={}, label="Run B").props("dense outlined").classes("flex-1")
+                    with ui.row().classes("w-full gap-3 items-center flex-wrap"):
+                        cmp_a_sel = ui.select(options={}, label="Run A").props("dense outlined").classes("flex-1 min-w-[200px]")
+                        cmp_b_sel = ui.select(options={}, label="Run B").props("dense outlined").classes("flex-1 min-w-[200px]")
+                        cmp_common_sw = ui.switch("Escala común de niveles", value=False)
                         ui.button("Comparar", icon="compare", on_click=lambda: render_comparison()).props("outline dense")
                     cmp_container = ui.column().classes("w-full gap-2")
 
@@ -697,14 +807,14 @@ def main_page() -> None:
         geom_badge.classes(
             replace="text-xs font-medium " + ("text-emerald-400" if ok else "text-rose-400")
         )
-        svg_str, meta = _build_domain_svg(
-            om_pts, e0_pts, state["cfg"].e0.cx, state["cfg"].e0.cy, ok
-        )
+        cx_draw, cy_draw = shape_centroid(state["cfg"].e0)
+        svg_str, meta = _build_domain_svg(om_pts, e0_pts, cx_draw, cy_draw, ok)
         state["svg_meta"] = meta
         domain_img.set_content(svg_str)
 
         an_info = analyze_anisotropy(state["cfg"].aniso)
         wulff_html.set_content(_build_wulff_svg(an_info["wulff_pts"], an_info["valid"]))
+        polar_html.set_content(_build_polar_phi_svg(an_info.get("phi_s1", np.empty((0,))), an_info["valid"]))
         st_lbl: ui.label = ui_refs["aniso"]["status"]
         if not an_info["valid"]:
             st_lbl.set_text(f"Error: {an_info['error']}")
@@ -719,112 +829,145 @@ def main_page() -> None:
             )
 
     def on_domain_click(e) -> None:
+        if state["cfg"].e0.kind == "vertices":
+            ui.notify("El obstáculo por vértices usa coordenadas absolutas.", type="info")
+            return
         meta = state.get("svg_meta")
         if not meta:
             return
-        wx = meta["x_min"] + (float(e.image_x) - meta["margin"]) / meta["scale"]
-        wy = meta["y_min"] + (meta["size"] - meta["margin"] - float(e.image_y)) / meta["scale"]
-        wx = round(wx, 3)
-        wy = round(wy, 3)
-        state["cfg"].e0.cx = wx
-        state["cfg"].e0.cy = wy
-        ui_refs["e0"]["cx"].set_value(wx)
-        ui_refs["e0"]["cy"].set_value(wy)
+        wx = round(meta["x_min"] + (float(e.image_x) - meta["margin"]) / meta["scale"], 3)
+        wy = round(meta["y_min"] + (meta["size"] - meta["margin"] - float(e.image_y)) / meta["scale"], 3)
+        state["loading"] = True
+        try:
+            state["cfg"].e0.cx = wx
+            state["cfg"].e0.cy = wy
+            ui_refs["e0"]["cx"].set_value(wx)
+            ui_refs["e0"]["cy"].set_value(wy)
+        finally:
+            state["loading"] = False
         refresh_previews()
 
     def load_config_into_ui(cfg: RunConfig) -> None:
-        state["cfg"] = RunConfig.from_dict(cfg.to_dict())
-        c = state["cfg"]
-        for prefix in ("omega", "e0"):
-            sh: ShapeConfig = getattr(c, prefix)
-            r = ui_refs[prefix]
-            r["kind"].value = sh.kind
-            r["cx"].value = sh.cx
-            r["cy"].value = sh.cy
-            r["r"].value = sh.r
-            r["rx"].value = sh.rx
-            r["ry"].value = sh.ry
-            r["width"].value = sh.width
-            r["height"].value = sh.height
-            r["n_sides"].value = sh.n_sides
-            r["q_smooth"].value = sh.q_smooth
-            r["theta_deg"].value = sh.theta_deg
-            r["x_expr"].value = sh.x_expr
-            r["y_expr"].value = sh.y_expr
-            r["vertices"].value = _vertices_to_text(sh.vertices)
-            r["sync"]()
+        state["loading"] = True
+        try:
+            state["cfg"] = RunConfig.from_dict(cfg.to_dict())
+            c = state["cfg"]
+            ui_refs["name"].value = c.name
 
-        ra = ui_refs["aniso"]
-        ra["kind"].value = c.aniso.kind
-        ra["a"].value = c.aniso.a
-        ra["b"].value = c.aniso.b
-        ra["n_sides"].value = c.aniso.n_sides
-        ra["q"].value = c.aniso.q
-        ra["sigma"].value = c.aniso.sigma
-        ra["theta_deg"].value = c.aniso.theta_deg
-        ra["expr"].value = c.aniso.expr
-        ra["sync"]()
+            for prefix in ("omega", "e0"):
+                sh: ShapeConfig = getattr(c, prefix)
+                r = ui_refs[prefix]
+                r["kind"].value = sh.kind
+                r["cx"].value = sh.cx
+                r["cy"].value = sh.cy
+                r["r"].value = sh.r
+                r["rx"].value = sh.rx
+                r["ry"].value = sh.ry
+                r["width"].value = sh.width
+                r["height"].value = sh.height
+                r["n_sides"].value = sh.n_sides
+                r["q_smooth"].value = sh.q_smooth
+                r["theta_deg"].value = sh.theta_deg
+                r["x_expr"].value = sh.x_expr
+                r["y_expr"].value = sh.y_expr
+                r["vertices"].value = _vertices_to_text(sh.vertices)
+                r["sync"]()
 
-        rs = ui_refs["solver"]
-        rs["p_list"].value = ", ".join(str(x) for x in c.solver.p_list)
-        rs["eps"].value = c.solver.eps
-        rs["tol"].value = c.solver.tol
-        rs["max_iter"].value = c.solver.max_iter
-        rs["nbnd"].value = c.solver.nbnd
-        rs["n_inner"].value = c.solver.n_inner
-        rs["adapt_passes"].value = c.solver.adapt_passes
-        rs["adapt_err"].value = c.solver.adapt_err
-        rs["adapt_hmin"].value = c.solver.adapt_hmin
-        rs["adapt_hmax"].value = c.solver.adapt_hmax
-        rs["adapt_nbvx"].value = c.solver.adapt_nbvx
+            ra = ui_refs["aniso"]
+            ra["kind"].value = c.aniso.kind
+            ra["a"].value = c.aniso.a
+            ra["b"].value = c.aniso.b
+            ra["n_sides"].value = c.aniso.n_sides
+            ra["q"].value = c.aniso.q
+            ra["sigma"].value = c.aniso.sigma
+            ra["theta_deg"].value = c.aniso.theta_deg
+            ra["expr"].value = c.aniso.expr
+            ra["sync"]()
 
-        rp = ui_refs["plot"]
-        rp["colormap"].value = c.plot.colormap
-        rp["auto_levels"].value = c.plot.auto_levels
-        rp["t_min"].value = c.plot.t_min
-        rp["t_max"].value = c.plot.t_max
-        rp["n_contours"].value = c.plot.n_contours
-        rp["slice_angle_deg"].value = c.plot.slice_angle_deg
-        rp["export_svg"].value = c.plot.export_svg
-        rp["export_pdf"].value = c.plot.export_pdf
-        rp["sync"]()
+            rs = ui_refs["solver"]
+            rs["p_list"].value = ", ".join(str(x) for x in c.solver.p_list)
+            rs["eps"].value = c.solver.eps
+            rs["tol"].value = c.solver.tol
+            rs["max_iter"].value = c.solver.max_iter
+            rs["nbnd"].value = c.solver.nbnd
+            rs["n_inner"].value = c.solver.n_inner
+            rs["adapt_passes"].value = c.solver.adapt_passes
+            rs["adapt_err"].value = c.solver.adapt_err
+            rs["adapt_hmin"].value = c.solver.adapt_hmin
+            rs["adapt_hmax"].value = c.solver.adapt_hmax
+            rs["adapt_nbvx"].value = c.solver.adapt_nbvx
+
+            rp = ui_refs["plot"]
+            rp["colormap"].value = c.plot.colormap
+            rp["auto_levels"].value = c.plot.auto_levels
+            rp["t_min"].value = c.plot.t_min
+            rp["t_max"].value = c.plot.t_max
+            rp["n_contours"].value = c.plot.n_contours
+            rp["slice_angle_deg"].value = c.plot.slice_angle_deg
+            rp["export_svg"].value = c.plot.export_svg
+            rp["export_pdf"].value = c.plot.export_pdf
+            rp["sync"]()
+        finally:
+            state["loading"] = False
 
         refresh_previews()
 
+    def _sync_preset_delete_btn() -> None:
+        val = str(preset_select.value or "")
+        if val.startswith("★ "):
+            del_preset_btn.enable()
+        else:
+            del_preset_btn.disable()
+
     def on_preset_change(e) -> None:
+        if state["loading"]:
+            return
+        _sync_preset_delete_btn()
         pmap = all_presets()
         if e.value in pmap:
             load_config_into_ui(pmap[e.value])
 
     preset_select.on_value_change(on_preset_change)
 
+    def do_delete_preset() -> None:
+        val = str(preset_select.value or "")
+        if not val.startswith("★ "):
+            return
+        pname = val[2:]
+        state["custom_presets"] = delete_custom_preset(PRESETS_FILE, pname)
+        opts = list(all_presets().keys())
+        preset_select.options = opts
+        state["loading"] = True
+        try:
+            preset_select.value = presets_builtin[0].name
+            preset_select.update()
+        finally:
+            state["loading"] = False
+        _sync_preset_delete_btn()
+        load_config_into_ui(presets_builtin[0])
+        ui.notify(f"Preset '{pname}' eliminado.", type="info")
+
+    del_preset_btn.on("click", do_delete_preset)
+
     def display_run(meta: dict[str, Any]) -> None:
         state["active_run"] = meta
         state["nonce"] += 1
         v = state["nonce"]
         rid = meta["run_id"]
-        rdir = Path(meta["run_dir"])
+        rdir = RUNS_ROOT / rid
+        if not rdir.exists():
+            rdir = Path(meta["run_dir"])
 
+        wall_s = float(meta.get("wall_time_s", meta.get("elapsed_s", 0.0)))
+        cpu_s = float(meta.get("solver_cpu_s", wall_s))
         sol_status.set_text(
-            f"Ejecución: {meta['name']}  |  p_final = {meta['p_final']}  |  Tiempo = {meta['elapsed_s']:.2f} s"
+            f"Ejecución: {meta['name']}  |  p_final = {meta['p_final']}  |  Pared = {wall_s:.2f} s (CPU = {cpu_s:.2f} s)"
         )
         sol_img.set_source(f"/runs/{rid}/solution_contours.png?v={v}")
         sol_img.set_visibility(True)
         dl_row.set_visibility(True)
-
-        # Wire downloads cleanly via onclick
-        dl_csv_n.on("click", lambda: ui.download(str(rdir / "solution_nodes.csv")))
-        dl_csv_t.on("click", lambda: ui.download(str(rdir / "solution_tris.csv")))
-        dl_vtk.on("click", lambda: ui.download(str(rdir / "solution.vtu")))
-        dl_edp.on("click", lambda: ui.download(str(rdir / "solver.edp")))
-        dl_cfg.on("click", lambda: ui.download(str(rdir / "config.json")))
-        dl_png.on("click", lambda: ui.download(str(rdir / "solution_contours.png")))
         dl_svg.set_visibility((rdir / "solution_contours.svg").exists())
         dl_pdf.set_visibility((rdir / "solution_contours.pdf").exists())
-        if (rdir / "solution_contours.svg").exists():
-            dl_svg.on("click", lambda: ui.download(str(rdir / "solution_contours.svg")))
-        if (rdir / "solution_contours.pdf").exists():
-            dl_pdf.on("click", lambda: ui.download(str(rdir / "solution_contours.pdf")))
 
         m0 = meta.get("meshes", {}).get("initial", {})
         mf = meta.get("meshes", {}).get("final", {})
@@ -837,14 +980,18 @@ def main_page() -> None:
         errs = meta.get("errors", {})
         if errs:
             err_parts = [f"{k}: {val:.6f}" for k, val in errs.items()]
-            slice_summary.set_text("Error exacto radial (" + " | ".join(err_parts) + ")")
+            slice_summary.set_text("Error exacto radial/Wulff (" + " | ".join(err_parts) + ")")
         else:
             slice_summary.set_text(f"Perfil 1D a {meta['config']['plot']['slice_angle_deg']:.1f}°")
         slice_img.set_source(f"/runs/{rid}/slice_1d.png?v={v}")
         slice_img.set_visibility(True)
 
         rows = []
+        non_conv_msgs = []
         for d in meta.get("diagnostics", []):
+            sr = d.get("stop_reason", "residual_met" if d.get("converged") else "unknown")
+            if not d.get("converged"):
+                non_conv_msgs.append(f"{d['phase']} p={d['p']}: {sr} (res={d['max_res']:.2e})")
             rows.append(
                 {
                     "phase": d["phase"],
@@ -852,15 +999,43 @@ def main_page() -> None:
                     "iters": d["iters"],
                     "max_res": f"{d['max_res']:.2e}",
                     "converged": "Sí" if d["converged"] else "No",
+                    "stop_reason": sr,
                     "nt": d["nt"],
                 }
             )
         diag_table.rows = rows
         diag_table.update()
 
+        if non_conv_msgs:
+            diag_warn_lbl.set_text("⚠ Fases sin convergencia plena a tol: " + " | ".join(non_conv_msgs))
+        else:
+            diag_warn_lbl.set_text("")
+
+        imcf_d = meta.get("imcf_diagnostics", {})
+        reg_d = meta.get("reg_stats", {})
+        if imcf_d:
+            frac_eps = reg_d.get("frac_phi_le_eps", imcf_d.get("frac_phi_le_eps", 0.0))
+            v_min_p = reg_d.get("v_min_pos", imcf_d.get("v_min_pos", 0.0))
+            n_viol = reg_d.get("n_violations", imcf_d.get("n_max_principle_violations", 0))
+            imcf_summary_lbl.set_text(
+                f"IMCF P_Φ(E₀) = {imcf_d.get('p_phi_e0', 0.0):.5f}  |  "
+                f"max e^(-t) P_Φ({{u<t}})/P_Φ(E₀) = {imcf_d.get('max_ratio_to_bound', 0.0):.4f}  |  "
+                f"Área(Φ(∇v)≤ε) = {100.0 * frac_eps:.3f}%  |  "
+                f"min v⁺ = {v_min_p:.2e}  |  violaciones P.M. = {n_viol}"
+            )
+        else:
+            imcf_summary_lbl.set_text("")
+
     async def on_run_click() -> None:
         if state["running"]:
             return
+        try:
+            cfg_snapshot = RunConfig.from_dict(state["cfg"].to_dict())
+            cfg_snapshot.solver = cfg_snapshot.solver.validate_and_normalize()
+        except Exception as exc:
+            ui.notify(f"Configuración inválida: {exc}", type="negative")
+            return
+
         state["running"] = True
         cancel_ev = asyncio.Event()
         state["cancel_event"] = cancel_ev
@@ -875,12 +1050,16 @@ def main_page() -> None:
             console_log.push(line)
 
         try:
-            meta = await run_simulation(state["cfg"], RUNS_ROOT, on_log=log_cb, cancel_event=cancel_ev)
+            meta = await run_simulation(cfg_snapshot, RUNS_ROOT, on_log=log_cb, cancel_event=cancel_ev)
             display_run(meta)
             refresh_history()
             run_progress_lbl.set_text(f"Completado en {meta['elapsed_s']:.2f} s.")
-            main_tabs.set_value(t_sol)
-            ui.notify("Simulación completada con éxito.", type="positive")
+            if meta.get("status") == "completed_with_warnings":
+                ui.notify("Simulación completada con avisos de convergencia (revisa Diagnósticos).", type="warning")
+                main_tabs.set_value(t_log)
+            else:
+                ui.notify("Simulación completada con éxito.", type="positive")
+                main_tabs.set_value(t_sol)
         except Exception as exc:
             run_progress_lbl.set_text(f"Error: {exc}")
             console_log.push(f"[ERROR] {exc}")
@@ -905,14 +1084,24 @@ def main_page() -> None:
         if not meta:
             ui.notify("Primero ejecuta o carga una simulación.", type="warning")
             return
-        rdir = Path(meta["run_dir"])
+        rdir = RUNS_ROOT / meta["run_id"]
+        if not rdir.exists():
+            rdir = Path(meta["run_dir"])
         if not (rdir / "solution_nodes.csv").exists():
             ui.notify("Faltan archivos CSV en esta ejecución.", type="negative")
             return
-        await asyncio.to_thread(rerender_plots, rdir, state["cfg"], float(meta["p_final"]))
-        meta["config"]["plot"] = state["cfg"].plot.to_dict()
+        # Use historical geometry/anisotropy/solver from meta["config"], applying ONLY current plot settings
+        hist_cfg = RunConfig.from_dict(meta["config"])
+        hist_cfg.plot = PlotConfig.from_dict(state["cfg"].plot.to_dict())
+        plot_res = await asyncio.to_thread(rerender_plots, rdir, hist_cfg, float(meta["p_final"]))
+        meta["config"]["plot"] = hist_cfg.plot.to_dict()
+        if plot_res.get("err_max_1d") is not None:
+            meta.setdefault("errors", {})["slice_1d"] = float(plot_res["err_max_1d"])
+        meta_file = rdir / "metadata.json"
+        if meta_file.exists():
+            meta_file.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
         display_run(meta)
-        ui.notify("Gráficas actualizadas desde CSV.", type="positive")
+        ui.notify("Gráficas actualizadas desde CSV (conservando geometría histórica).", type="positive")
 
     replot_btn.on("click", on_replot_click)
 
@@ -930,8 +1119,13 @@ def main_page() -> None:
             cfg_copy.name = pname
             state["custom_presets"] = save_custom_preset(PRESETS_FILE, cfg_copy)
             preset_select.options = list(all_presets().keys())
-            preset_select.value = f"★ {pname}"
-            preset_select.update()
+            state["loading"] = True
+            try:
+                preset_select.value = f"★ {pname}"
+                preset_select.update()
+            finally:
+                state["loading"] = False
+            _sync_preset_delete_btn()
             save_dlg.close()
             ui.notify(f"Preset '{pname}' guardado.", type="positive")
 
@@ -941,7 +1135,6 @@ def main_page() -> None:
 
     save_preset_btn.on("click", lambda: (p_name_in.set_value(state["cfg"].name), save_dlg.open()))
 
-    # Export / Import JSON config
     def do_export_json() -> None:
         payload = json.dumps(state["cfg"].to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
         ui.download(payload, filename="imcf_config.json")
@@ -952,11 +1145,17 @@ def main_page() -> None:
         ui.label("Importar configuración JSON").classes("text-base font-bold mb-2")
 
         async def handle_upload(e) -> None:
-            raw = await e.file.read()
-            data = json.loads(raw.decode("utf-8"))
-            load_config_into_ui(RunConfig.from_dict(data))
-            imp_dlg.close()
-            ui.notify("Configuración importada.", type="positive")
+            try:
+                raw = await e.file.read()
+                data = json.loads(raw.decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("El archivo JSON debe representar un objeto de configuración.")
+                cfg_imp = RunConfig.from_dict(data)
+                load_config_into_ui(cfg_imp)
+                imp_dlg.close()
+                ui.notify("Configuración importada correctamente.", type="positive")
+            except Exception as exc:
+                ui.notify(f"Error al importar JSON: {exc}", type="negative")
 
         ui.upload(on_upload=handle_upload, auto_upload=True).props("accept=.json")
         ui.button("Cerrar", on_click=imp_dlg.close).props("flat").classes("mt-2")
@@ -978,8 +1177,9 @@ def main_page() -> None:
                     with ui.column().classes("gap-0"):
                         ui.label(m["name"]).classes("text-xs font-semibold")
                         mf = m.get("meshes", {}).get("final", {})
+                        st_txt = " · ⚠ aviso" if m.get("status") == "completed_with_warnings" else ""
                         ui.label(
-                            f"{m['timestamp']} · p={m['p_final']} · nt={mf.get('nt', '?')} · {m['elapsed_s']:.2f}s"
+                            f"{m['timestamp']} · p={m['p_final']} · nt={mf.get('nt', '?')} · {m['elapsed_s']:.2f}s{st_txt}"
                         ).classes("text-[11px] opacity-70")
                     with ui.row().classes("gap-1"):
                         ui.button("Cargar config", on_click=lambda _, cfg_d=m["config"]: load_config_into_ui(RunConfig.from_dict(cfg_d))).props("flat dense size=sm")
@@ -996,7 +1196,7 @@ def main_page() -> None:
         cmp_a_sel.update()
         cmp_b_sel.update()
 
-    def render_comparison() -> None:
+    async def render_comparison() -> None:
         runs = {m["run_id"]: m for m in list_runs(RUNS_ROOT)}
         ma = runs.get(cmp_a_sel.value)
         mb = runs.get(cmp_b_sel.value)
@@ -1005,19 +1205,47 @@ def main_page() -> None:
             with cmp_container:
                 ui.label("Selecciona dos ejecuciones válidas.").classes("text-xs text-amber-400")
             return
-        nonce = int(time.time())
+        nonce = int(time.time() * 1000)
+        img_a_url = f"/runs/{ma['run_id']}/solution_contours.png?v={nonce}"
+        img_b_url = f"/runs/{mb['run_id']}/solution_contours.png?v={nonce}"
+
+        if cmp_common_sw.value:
+            rdir_a = RUNS_ROOT / ma["run_id"]
+            rdir_b = RUNS_ROOT / mb["run_id"]
+            if (rdir_a / "solution_nodes.csv").exists() and (rdir_b / "solution_nodes.csv").exists():
+                def _render_common() -> tuple[str, str]:
+                    _, _, _, ua = _load_mesh_csv(rdir_a / "solution_nodes.csv", rdir_a / "solution_tris.csv")
+                    _, _, _, ub = _load_mesh_csv(rdir_b / "solution_nodes.csv", rdir_b / "solution_tris.csv")
+                    u_all_min = min(float(np.nanmin(ua)), float(np.nanmin(ub)))
+                    u_all_max = max(float(np.nanmax(ua)), float(np.nanmax(ub)))
+                    t_lo = max(0.05, u_all_min + 0.04 * max(1e-6, u_all_max - u_all_min))
+                    t_hi = max(t_lo + 0.05, u_all_max * 0.96)
+                    levels = np.linspace(t_lo, t_hi, 16)
+                    CMP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    ca = RunConfig.from_dict(ma["config"])
+                    cb = RunConfig.from_dict(mb["config"])
+                    render_solution_plot(rdir_a, ca, p_final=float(ma["p_final"]), levels_override=levels, out_base=CMP_CACHE_DIR / "cmp_a")
+                    render_solution_plot(rdir_b, cb, p_final=float(mb["p_final"]), levels_override=levels, out_base=CMP_CACHE_DIR / "cmp_b")
+                    return f"/runs/_cmp_cache/cmp_a.png?v={nonce}", f"/runs/_cmp_cache/cmp_b.png?v={nonce}"
+
+                img_a_url, img_b_url = await asyncio.to_thread(_render_common)
+
         with cmp_container:
+            diff_summary = _describe_config_diffs(ma.get("config", {}), mb.get("config", {}))
+            ui.label(f"Diferencias de configuración: {diff_summary}").classes("text-xs text-cyan-300")
             with ui.row().classes("w-full gap-4"):
-                for tag, m in [("Run A", ma), ("Run B", mb)]:
+                for tag, m, img_u in [("Run A", ma, img_a_url), ("Run B", mb, img_b_url)]:
                     with ui.column().classes("flex-1 items-center"):
                         ui.label(f"{tag}: {m['name']} ({m['elapsed_s']:.2f}s)").classes("text-xs font-bold")
-                        ui.image(f"/runs/{m['run_id']}/solution_contours.png?v={nonce}").classes("w-full max-w-[440px] rounded")
+                        ui.image(img_u).classes("w-full max-w-[440px] rounded")
                         ui.image(f"/runs/{m['run_id']}/meshes.png?v={nonce}").classes("w-full max-w-[440px] rounded")
+
             rows = []
             for label, m in [("Run A", ma), ("Run B", mb)]:
                 m0 = m.get("meshes", {}).get("initial", {})
                 mf = m.get("meshes", {}).get("final", {})
-                last_d = m.get("diagnostics", [{}])[-1]
+                diags = m.get("diagnostics") or []
+                last_d = diags[-1] if diags else {}
                 rows.append(
                     {
                         "run": label,
@@ -1025,11 +1253,29 @@ def main_page() -> None:
                         "p_final": m["p_final"],
                         "nt_init": m0.get("nt", "?"),
                         "nt_final": mf.get("nt", "?"),
-                        "last_res": f"{last_d.get('max_res', float('nan')):.2e}" if "max_res" in last_d else "-",
-                        "err_final": f"{m.get('errors', {}).get('final', float('nan')):.5f}" if "final" in m.get("errors", {}) else "-",
+                        "last_res": f"{last_d['max_res']:.2e}" if "max_res" in last_d else "-",
+                        "err_final": f"{m['errors']['final']:.5f}" if "final" in m.get("errors", {}) else "-",
                         "time_s": f"{m['elapsed_s']:.2f}",
                     }
                 )
+            nt_a = ma.get("meshes", {}).get("final", {}).get("nt")
+            nt_b = mb.get("meshes", {}).get("final", {}).get("nt")
+            err_a = ma.get("errors", {}).get("final")
+            err_b = mb.get("errors", {}).get("final")
+            res_a = (ma.get("diagnostics") or [{}])[-1].get("max_res")
+            res_b = (mb.get("diagnostics") or [{}])[-1].get("max_res")
+            rows.append(
+                {
+                    "run": "Δ (B − A)",
+                    "name": "Diferencia numérica",
+                    "p_final": f"{float(mb['p_final']) - float(ma['p_final']):+.3g}",
+                    "nt_init": "-",
+                    "nt_final": f"{int(nt_b) - int(nt_a):+d}" if (nt_a is not None and nt_b is not None) else "-",
+                    "last_res": f"{float(res_b) - float(res_a):+.2e}" if (res_a is not None and res_b is not None) else "-",
+                    "err_final": f"{float(err_b) - float(err_a):+.5f}" if (err_a is not None and err_b is not None) else "-",
+                    "time_s": f"{float(mb['elapsed_s']) - float(ma['elapsed_s']):+.2f}",
+                }
+            )
             ui.table(
                 columns=[
                     {"name": "run", "label": "", "field": "run"},
@@ -1044,6 +1290,8 @@ def main_page() -> None:
                 rows=rows,
             ).props("dense flat bordered").classes("w-full")
 
+    if presets_warn:
+        ui.notify(presets_warn, type="warning")
     refresh_previews()
     refresh_history()
 
@@ -1051,12 +1299,14 @@ def main_page() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="IMCF Anisotropo Studio (NiceGUI + FreeFEM++)")
     parser.add_argument("--native", action="store_true", help="Abrir en ventana nativa de escritorio")
+    parser.add_argument("--host", default="127.0.0.1", help="Interfaz de escucha HTTP (por defecto 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="Puerto HTTP local")
     parser.add_argument("--no-browser", action="store_true", help="No abrir navegador automáticamente")
     args = parser.parse_args()
 
     ui.run(
         title="IMCF Anisótropo Studio",
+        host=args.host,
         port=args.port,
         native=args.native,
         show=not args.no_browser and not args.native,
