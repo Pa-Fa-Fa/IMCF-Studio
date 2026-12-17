@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -78,7 +79,7 @@ def render_solution_plot(
     p_val = float(p_final) if p_final is not None else float(cfg.solver.validate_and_normalize().p_list[-1])
 
     omega_pts = sample_shape(cfg.omega, n_pts=360)
-    e0_pts = sample_shape(cfg.e0, n_pts=240)
+    e0_pts_list = [sample_shape(comp, n_pts=240) for comp in cfg.all_e0()]
 
     if levels_override is not None:
         levels = np.asarray(levels_override, dtype=float)
@@ -100,8 +101,9 @@ def render_solution_plot(
     cf = ax.tricontourf(tri, u, levels=levels, cmap=cmap, extend="both")
     ax.tricontour(tri, u, levels=levels, colors="white", linewidths=0.75, alpha=0.9)
 
-    e0_patch = MplPolygon(e0_pts, closed=True, facecolor="black", edgecolor="red", linewidth=1.8, zorder=4)
-    ax.add_patch(e0_patch)
+    for comp_pts in e0_pts_list:
+        e0_patch = MplPolygon(comp_pts, closed=True, facecolor="black", edgecolor="red", linewidth=1.8, zorder=4)
+        ax.add_patch(e0_patch)
     om_closed = np.vstack([omega_pts, omega_pts[0]])
     ax.plot(om_closed[:, 0], om_closed[:, 1], color="black", linewidth=2.0, zorder=5)
 
@@ -116,7 +118,10 @@ def render_solution_plot(
     )
     ax.set_xlim(float(np.min(omega_pts[:, 0])) - pad, float(np.max(omega_pts[:, 0])) + pad)
     ax.set_ylim(float(np.min(omega_pts[:, 1])) - pad, float(np.max(omega_pts[:, 1])) + pad)
-    ax.set_title(f"{cfg.name}  (p = {p_val:.2f})", fontsize=12, fontweight="bold")
+    raw_title = f"{cfg.name}  (p = {p_val:.2f})"
+    wrapped_title = textwrap.fill(raw_title, width=44)
+    title_fs = 10.5 if len(raw_title) > 42 else 12.0
+    ax.set_title(wrapped_title, fontsize=title_fs, fontweight="bold", pad=10)
     ax.set_xlabel("x")
     ax.set_ylabel("y")
     fig.tight_layout()
@@ -237,3 +242,58 @@ def render_wulff_plot(aniso: AnisoConfig, out_base: Path, export_svg: bool = Tru
 
     fig.tight_layout()
     return _save_fig_formats(fig, out_base, export_svg, export_pdf)
+
+
+def render_convergence_plot(
+    run_dir: Path,
+    iter_history: list[dict[str, Any]],
+    export_svg: bool = False,
+    export_pdf: bool = False,
+) -> list[str]:
+    """Render semi-log Newton residual & step-alpha convergence history across phases."""
+    if not iter_history:
+        return []
+    xs = np.arange(1, len(iter_history) + 1, dtype=float)
+    res_vals = np.array([max(1e-16, float(it["res_norm"])) for it in iter_history], dtype=float)
+    alphas = np.array([float(it.get("alpha", 1.0)) for it in iter_history], dtype=float)
+    damped = alphas < 0.99
+
+    fig = Figure(figsize=(8.2, 4.4))
+    ax = fig.add_subplot(111)
+    ax.semilogy(xs, res_vals, color="#1d4ed8", lw=1.7, label=r"$\|g\|_{2}$ (residuo Newton)")
+    if np.any(damped):
+        ax.scatter(
+            xs[damped],
+            res_vals[damped],
+            color="#dc2626",
+            s=28,
+            zorder=5,
+            label=r"Paso amortiguado ($\alpha < 1$)",
+        )
+
+    prev_key = None
+    for idx, it in enumerate(iter_history):
+        key = (str(it.get("phase", "")), float(it.get("p", 0.0)))
+        if key != prev_key:
+            if idx > 0:
+                ax.axvline(idx + 0.5, color="#94a3b8", linestyle="--", lw=0.9)
+            label = f"{key[0]} (p={key[1]:.2f})"
+            ax.text(
+                idx + 0.7,
+                0.96,
+                label,
+                transform=ax.get_xaxis_transform(),
+                fontsize=7.5,
+                color="#334155",
+                rotation=90,
+                va="top",
+            )
+            prev_key = key
+
+    ax.set_xlabel("Iteración Newton acumulada")
+    ax.set_ylabel("Residuo $\\|g\\|_2$ (escala log)")
+    ax.set_title("Historial de convergencia Newton–Armijo", fontsize=11.5, fontweight="bold")
+    ax.grid(True, which="both", alpha=0.25)
+    ax.legend(loc="lower left", frameon=True, fontsize=8.5)
+    fig.tight_layout()
+    return _save_fig_formats(fig, run_dir / "convergence", export_svg, export_pdf)

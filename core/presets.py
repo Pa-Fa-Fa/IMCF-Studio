@@ -68,6 +68,15 @@ def builtin_presets() -> list[RunConfig]:
             solver=SolverConfig(adapt_passes=1),
             plot=PlotConfig(colormap="turbo", auto_levels=True, slice_angle_deg=30.0),
         ),
+        RunConfig(
+            name="Ej. 8: Dos discos coalescentes en cuadrado",
+            omega=ShapeConfig(kind="rectangle", cx=0.0, cy=0.0, width=4.0, height=4.0),
+            e0=ShapeConfig(kind="disk", cx=-0.55, cy=0.0, r=0.35),
+            e0_extra=[ShapeConfig(kind="disk", cx=0.55, cy=0.0, r=0.35)],
+            aniso=AnisoConfig(kind="isotropic"),
+            solver=SolverConfig(adapt_passes=1),
+            plot=PlotConfig(colormap="turbo", auto_levels=True),
+        ),
     ]
 
 

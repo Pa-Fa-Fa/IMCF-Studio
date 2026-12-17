@@ -241,6 +241,132 @@ def eval_aniso_s1(aniso: AnisoConfig, theta_rad: np.ndarray) -> np.ndarray:
     raise ValueError(f"Tipo de anisotropía desconocido: {aniso.kind}")
 
 
+def anisotropy_inline_snippets(aniso: AnisoConfig) -> dict[str, str]:
+    """Return high-speed inlined FreeFEM++ code snippets for element loops.
+
+    Requires local scalar variables ``gx, gy`` (input) and ``twoF, g2F1, g2F2,
+    hf11, hf12, hf22`` (output) to already exist in the caller's scope.
+    ``energy_body`` only computes ``twoF``.
+    """
+    if aniso.kind == "isotropic":
+        return {
+            "pre_decl": "",
+            "body": (
+                "twoF = gx*gx + gy*gy;\n"
+                "        g2F1 = 2.0 * gx; g2F2 = 2.0 * gy;\n"
+                "        hf11 = 1.0; hf12 = 0.0; hf22 = 1.0;"
+            ),
+            "energy_body": "twoF = gx*gx + gy*gy;",
+        }
+
+    if aniso.kind == "elliptic":
+        th = math.radians(aniso.theta_deg)
+        c, s = math.cos(th), math.sin(th)
+        a2, b2 = aniso.a**2, aniso.b**2
+        a11 = a2 * c * c + b2 * s * s
+        a12 = (a2 - b2) * c * s
+        a22 = a2 * s * s + b2 * c * c
+        pre = f"real anisoA11 = {a11:.15g}, anisoA12 = {a12:.15g}, anisoA22 = {a22:.15g};"
+        return {
+            "pre_decl": pre,
+            "body": (
+                "twoF = anisoA11*gx*gx + 2.0*anisoA12*gx*gy + anisoA22*gy*gy;\n"
+                "        g2F1 = 2.0 * (anisoA11*gx + anisoA12*gy);\n"
+                "        g2F2 = 2.0 * (anisoA12*gx + anisoA22*gy);\n"
+                "        hf11 = anisoA11; hf12 = anisoA12; hf22 = anisoA22;"
+            ),
+            "energy_body": "twoF = anisoA11*gx*gx + 2.0*anisoA12*gx*gy + anisoA22*gy*gy;",
+        }
+
+    if aniso.kind == "crystal_smooth":
+        m = int(aniso.n_sides) // 2
+        q = int(aniso.q)
+        sig2 = float(aniso.sigma) ** 2
+        th = math.radians(aniso.theta_deg)
+        cks = ", ".join(f"{math.cos(th + math.pi * k / m):.15g}" for k in range(m))
+        sks = ", ".join(f"{math.sin(th + math.pi * k / m):.15g}" for k in range(m))
+        pre = f"real[int] hexC = [{cks}];\nreal[int] hexS = [{sks}];"
+        body = f"""{{
+            real scale = max(abs(gx), abs(gy));
+            real r2 = 0.0, rho = 0.0, gh1 = 1.0, gh2 = 0.0;
+            if (scale > 1e-150) {{
+                real sx = gx / scale, sy = gy / scale;
+                real nrm = sqrt(sx*sx + sy*sy);
+                rho = scale * nrm; r2 = rho * rho;
+                gh1 = sx / nrm; gh2 = sy / nrm;
+            }}
+            real G = 0.0, d1 = 0.0, d2 = 0.0, h011 = 0.0, h012 = 0.0, h022 = 0.0;
+            for (int k = 0; k < {m}; ++k) {{
+                real ck = hexC[k], sk = hexS[k];
+                real l = ck*gh1 + sk*gh2;
+                real lm2 = pow(abs(l), {q - 2});
+                real lm1 = lm2 * l;
+                real lq  = lm1 * l;
+                G += lq; d1 += lm1 * ck; d2 += lm1 * sk;
+                h011 += lm2 * ck * ck; h012 += lm2 * ck * sk; h022 += lm2 * sk * sk;
+            }}
+            real exp2 = 2.0 / {q}.0;
+            real powG2 = pow(G, exp2), powGA = pow(G, exp2 - 1.0), powGB = pow(G, exp2 - 2.0);
+            real sig2 = {sig2:.15g};
+            twoF = r2 * (powG2 + sig2);
+            g2F1 = 2.0 * rho * (powGA * d1 + sig2 * gh1);
+            g2F2 = 2.0 * rho * (powGA * d2 + sig2 * gh2);
+            hf11 = ({q} - 1.0) * powGA * h011 + (2.0 - {q}.0) * powGB * d1 * d1 + sig2;
+            hf12 = ({q} - 1.0) * powGA * h012 + (2.0 - {q}.0) * powGB * d1 * d2;
+            hf22 = ({q} - 1.0) * powGA * h022 + (2.0 - {q}.0) * powGB * d2 * d2 + sig2;
+        }}"""
+        ebody = f"""{{
+            real scale = max(abs(gx), abs(gy));
+            real r2 = 0.0, gh1 = 1.0, gh2 = 0.0;
+            if (scale > 1e-150) {{
+                real sx = gx / scale, sy = gy / scale;
+                real nrm = sqrt(sx*sx + sy*sy);
+                real rho = scale * nrm; r2 = rho * rho;
+                gh1 = sx / nrm; gh2 = sy / nrm;
+            }}
+            real G = 0.0;
+            for (int k = 0; k < {m}; ++k) {{
+                real l = hexC[k]*gh1 + hexS[k]*gh2;
+                G += pow(abs(l), {q});
+            }}
+            twoF = r2 * (pow(G, 2.0 / {q}.0) + {sig2:.15g});
+        }}"""
+        return {"pre_decl": pre, "body": body, "energy_body": ebody}
+
+    if aniso.kind == "symbolic":
+        info = _compile_symbolic_anisotropy(aniso.expr)
+        cse_lines = "\n            ".join(
+            f"real {sym} = {code};" for sym, code in info["cse_repl_code"]
+        )
+        red = info["red_code"]
+        asym_sign = "-" if info.get("asymmetric", False) else ""
+        g1_assign = f"{asym_sign}(sx / nrm)"
+        g2_assign = f"{asym_sign}(sy / nrm)"
+        g_zero1 = f"{asym_sign}1.0"
+        grad_sign = -2.0 if info.get("asymmetric", False) else 2.0
+        body = f"""{{
+            real scale = max(abs(gx), abs(gy));
+            real r2 = 0.0, rho = 0.0, g1 = {g_zero1}, g2 = 0.0;
+            if (scale > 1e-150) {{
+                real sx = gx / scale, sy = gy / scale;
+                real nrm = sqrt(sx*sx + sy*sy);
+                rho = scale * nrm; r2 = rho * rho;
+                g1 = {g1_assign}; g2 = {g2_assign};
+            }}
+            {cse_lines}
+            real phi2Hat = {red[0]};
+            real gf1Hat  = {red[1]};
+            real gf2Hat  = {red[2]};
+            twoF = r2 * phi2Hat;
+            g2F1 = ({grad_sign}) * rho * gf1Hat;
+            g2F2 = ({grad_sign}) * rho * gf2Hat;
+            hf11 = {red[3]}; hf12 = {red[4]}; hf22 = {red[5]};
+        }}"""
+        return {"pre_decl": "", "body": body, "energy_body": body}
+
+    raise ValueError(f"Tipo de anisotropía desconocido: {aniso.kind}")
+
+
 def analyze_anisotropy(aniso: AnisoConfig) -> dict[str, Any]:
     """Validate anisotropy config, compute Wulff shape (360, 2) and Phi(S^1), and return diagnostics."""
     t = np.linspace(0.0, 2.0 * np.pi, 360, endpoint=False)
@@ -499,5 +625,131 @@ func int evalAniso(real gx, real gy,
     hf22 = {red[5]};
     return 0;
 }}"""
+
+    raise ValueError(f"Tipo de anisotropía desconocido: {aniso.kind}")
+
+
+def anisotropy_inline_snippets(aniso: AnisoConfig) -> dict[str, str]:
+    """Return high-speed inlined FreeFEM++ code snippets for element loops.
+
+    Requires local scalar variables ``gx, gy`` (input) and ``twoF, g2F1, g2F2,
+    hf11, hf12, hf22`` (output) to already exist in the caller's scope.
+    ``energy_body`` only computes ``twoF``.
+    """
+    if aniso.kind == "isotropic":
+        return {
+            "pre_decl": "",
+            "body": (
+                "twoF = gx*gx + gy*gy;\n"
+                "        g2F1 = 2.0 * gx; g2F2 = 2.0 * gy;\n"
+                "        hf11 = 1.0; hf12 = 0.0; hf22 = 1.0;"
+            ),
+            "energy_body": "twoF = gx*gx + gy*gy;",
+        }
+
+    if aniso.kind == "elliptic":
+        th = math.radians(aniso.theta_deg)
+        c, s = math.cos(th), math.sin(th)
+        a2, b2 = aniso.a**2, aniso.b**2
+        a11 = a2 * c * c + b2 * s * s
+        a12 = (a2 - b2) * c * s
+        a22 = a2 * s * s + b2 * c * c
+        pre = f"real anisoA11 = {a11:.15g}, anisoA12 = {a12:.15g}, anisoA22 = {a22:.15g};"
+        return {
+            "pre_decl": pre,
+            "body": (
+                "twoF = anisoA11*gx*gx + 2.0*anisoA12*gx*gy + anisoA22*gy*gy;\n"
+                "        g2F1 = 2.0 * (anisoA11*gx + anisoA12*gy);\n"
+                "        g2F2 = 2.0 * (anisoA12*gx + anisoA22*gy);\n"
+                "        hf11 = anisoA11; hf12 = anisoA12; hf22 = anisoA22;"
+            ),
+            "energy_body": "twoF = anisoA11*gx*gx + 2.0*anisoA12*gx*gy + anisoA22*gy*gy;",
+        }
+
+    if aniso.kind == "crystal_smooth":
+        m = int(aniso.n_sides) // 2
+        q = int(aniso.q)
+        sig2 = float(aniso.sigma) ** 2
+        th = math.radians(aniso.theta_deg)
+        cks = ", ".join(f"{math.cos(th + math.pi * k / m):.15g}" for k in range(m))
+        sks = ", ".join(f"{math.sin(th + math.pi * k / m):.15g}" for k in range(m))
+        pre = f"real[int] hexC = [{cks}];\nreal[int] hexS = [{sks}];"
+        body = f"""{{
+            real scale = max(abs(gx), abs(gy));
+            real r2 = 0.0, rho = 0.0, gh1 = 1.0, gh2 = 0.0;
+            if (scale > 1e-150) {{
+                real sx = gx / scale, sy = gy / scale;
+                real nrm = sqrt(sx*sx + sy*sy);
+                rho = scale * nrm; r2 = rho * rho;
+                gh1 = sx / nrm; gh2 = sy / nrm;
+            }}
+            real G = 0.0, d1 = 0.0, d2 = 0.0, h011 = 0.0, h012 = 0.0, h022 = 0.0;
+            for (int k = 0; k < {m}; ++k) {{
+                real ck = hexC[k], sk = hexS[k];
+                real l = ck*gh1 + sk*gh2;
+                real lm2 = pow(abs(l), {q - 2});
+                real lm1 = lm2 * l;
+                real lq  = lm1 * l;
+                G += lq; d1 += lm1 * ck; d2 += lm1 * sk;
+                h011 += lm2 * ck * ck; h012 += lm2 * ck * sk; h022 += lm2 * sk * sk;
+            }}
+            real exp2 = 2.0 / {q}.0;
+            real powG2 = pow(G, exp2), powGA = pow(G, exp2 - 1.0), powGB = pow(G, exp2 - 2.0);
+            real sig2 = {sig2:.15g};
+            twoF = r2 * (powG2 + sig2);
+            g2F1 = 2.0 * rho * (powGA * d1 + sig2 * gh1);
+            g2F2 = 2.0 * rho * (powGA * d2 + sig2 * gh2);
+            hf11 = ({q} - 1.0) * powGA * h011 + (2.0 - {q}.0) * powGB * d1 * d1 + sig2;
+            hf12 = ({q} - 1.0) * powGA * h012 + (2.0 - {q}.0) * powGB * d1 * d2;
+            hf22 = ({q} - 1.0) * powGA * h022 + (2.0 - {q}.0) * powGB * d2 * d2 + sig2;
+        }}"""
+        ebody = f"""{{
+            real scale = max(abs(gx), abs(gy));
+            real r2 = 0.0, gh1 = 1.0, gh2 = 0.0;
+            if (scale > 1e-150) {{
+                real sx = gx / scale, sy = gy / scale;
+                real nrm = sqrt(sx*sx + sy*sy);
+                real rho = scale * nrm; r2 = rho * rho;
+                gh1 = sx / nrm; gh2 = sy / nrm;
+            }}
+            real G = 0.0;
+            for (int k = 0; k < {m}; ++k) {{
+                real l = hexC[k]*gh1 + hexS[k]*gh2;
+                G += pow(abs(l), {q});
+            }}
+            twoF = r2 * (pow(G, 2.0 / {q}.0) + {sig2:.15g});
+        }}"""
+        return {"pre_decl": pre, "body": body, "energy_body": ebody}
+
+    if aniso.kind == "symbolic":
+        info = _compile_symbolic_anisotropy(aniso.expr)
+        cse_lines = "\n            ".join(
+            f"real {sym} = {code};" for sym, code in info["cse_repl_code"]
+        )
+        red = info["red_code"]
+        asym_sign = "-" if info.get("asymmetric", False) else ""
+        g1_assign = f"{asym_sign}(sx / nrm)"
+        g2_assign = f"{asym_sign}(sy / nrm)"
+        g_zero1 = f"{asym_sign}1.0"
+        grad_sign = -2.0 if info.get("asymmetric", False) else 2.0
+        body = f"""{{
+            real scale = max(abs(gx), abs(gy));
+            real r2 = 0.0, rho = 0.0, g1 = {g_zero1}, g2 = 0.0;
+            if (scale > 1e-150) {{
+                real sx = gx / scale, sy = gy / scale;
+                real nrm = sqrt(sx*sx + sy*sy);
+                rho = scale * nrm; r2 = rho * rho;
+                g1 = {g1_assign}; g2 = {g2_assign};
+            }}
+            {cse_lines}
+            real phi2Hat = {red[0]};
+            real gf1Hat  = {red[1]};
+            real gf2Hat  = {red[2]};
+            twoF = r2 * phi2Hat;
+            g2F1 = ({grad_sign}) * rho * gf1Hat;
+            g2F2 = ({grad_sign}) * rho * gf2Hat;
+            hf11 = {red[3]}; hf12 = {red[4]}; hf22 = {red[5]};
+        }}"""
+        return {"pre_decl": "", "body": body, "energy_body": body}
 
     raise ValueError(f"Tipo de anisotropía desconocido: {aniso.kind}")

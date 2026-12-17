@@ -128,8 +128,10 @@ def compute_imcf_diagnostics(
     u = nodes[:, 3]
     labels = nodes[:, 4] if nodes.shape[1] >= 5 else np.zeros(len(v))
 
-    e0_pts = sample_shape(cfg.e0, n_pts=360)
-    p_phi_e0 = compute_boundary_aniso_perimeter(e0_pts, cfg.aniso)
+    p_phi_e0 = 0.0
+    for comp in cfg.all_e0():
+        comp_pts = sample_shape(comp, n_pts=360)
+        p_phi_e0 += compute_boundary_aniso_perimeter(comp_pts, cfg.aniso)
 
     free_mask = labels == 0
     v_free = v[free_mask] if np.any(free_mask) else v

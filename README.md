@@ -53,15 +53,16 @@ powershell -ExecutionPolicy Bypass -File .\imcf_studio\run_app.ps1 -Native
 ## 3. Guía de la interfaz (UX/UI)
 
 ### Barra superior
-* **Preset:** Carga cualquiera de los 7 ejemplos integrados (incluyendo el Ej. 7 de validación exacta en **Corona de Wulff elíptica H4**) o los presets personalizados guardados por el usuario.
+* **Preset:** Carga cualquiera de los 8 ejemplos integrados (incluyendo el Ej. 7 en **Corona de Wulff elíptica H4** y el Ej. 8 de **múltiples obstáculos $E_0$ coalescentes**) o los presets personalizados guardados por el usuario.
 * **Guardar / Borrar Preset:** Guarda la configuración actual con nombre propio en `imcf_studio/presets.json` (aparecen marcados con `★`) o elimina el preset personalizado activo.
 * **Exportar / Importar JSON:** Descarga o carga cualquier configuración completa (`RunConfig`) en formato `.json`.
 * **Tema:** Selector en vivo entre 4 temáticas de color (*Midnight Indigo*, *Academic Paper*, *Emerald Lab*, *Warm Slate*).
-* **Ejecutar FreeFEM++ / Cancelar:** Lanza la simulación asíncrona y permite abortar el subproceso `FreeFem++.exe` en curso si fuese necesario.
+* **Ejecutar Solver / Cancelar / Apagar:** Lanza la simulación asíncrona (FreeFEM++ o motor nativo C++ AVX2/OpenMP), permite abortar el proceso en curso o apagar limpiamente el servidor NiceGUI con un clic sin recurrir a `Ctrl+C`.
+* **Auto-nombrar:** Genera automáticamente un título descriptivo junto al campo de nombre a partir de la geometría, anisotropía, $p_{\text{final}}$ y motor activo.
 
 ### Panel izquierdo (4 pestañas de configuración)
 
-1. **Geometría ($\Omega$ y $E_0$):** Permite elegir independientemente entre 7 tipos de frontera para el dominio exterior $\Omega$ y el conjunto inicial interior $E_0$:
+1. **Geometría ($\Omega$ y $E_0 = \bigcup_k E_0^{(k)}$):** Permite añadir múltiples componentes disjuntas en $E_0$ (`+ Añadir` / `- Quitar` junto al selector de obstáculo) y elegir independientemente entre 7 tipos de frontera para $\Omega$ y cada componente de $E_0$:
    * **Disco:** centro $(c_x, c_y)$ y radio $r$.
    * **Elipse:** centro $(c_x, c_y)$, semiejes $r_x, r_y$ y ángulo de rotación $\theta$ (en grados).
    * **Rectángulo / Cuadrado:** centro $(c_x, c_y)$, ancho, alto y rotación $\theta$.
@@ -80,19 +81,21 @@ powershell -ExecutionPolicy Bypass -File .\imcf_studio\run_app.ps1 -Native
 
 3. **Solver y AdaptMesh:**
    * `pList` (ej. `2.0, 1.5, 1.25, 1.15, 1.10`), regularización $\varepsilon$ (por defecto `5e-10`), tolerancia de Newton (`1e-11`), iteraciones máximas (`40`), nodos iniciales en $\partial\Omega$ (`120`) y $\partial E_0$ (`80`).
-   * **Adaptación anisótropa (`adaptmesh`):** pasadas (`0` a `3`), error métrico objetivo (`0.008`), $h_{\min}$ (`0.003`), $h_{\max}$ (`0.10`) y máximo de vértices (`25000`). Cada pasada adapta sobre la métrica conjunta **`[uAdapt, v]`** (separando el recorte gráfico `clipLow` en $\partial\Omega$ del campo de adaptación) y selecciona tras remallar la semilla de menor energía entre interpolación lineal de $v$ y reconstrucción desde $u$.
+   * **Adaptación anisótropa (`adaptmesh`):** pasadas (`0` a `3`), error métrico objetivo (`0.008`), $h_{\min}$ (`0.003`), $h_{\max}$ (`0.10`) y máximo de vértices (`25000`). Cada pasada adapta sobre la métrica conjunta **`[uAdapt, v]`** (separando el recorte gráfico `clipLow` en $\partial\Omega$ del campo de adaptación) y selecciona tras remallar la semilla de menor energía entre interpolación lineal de $v$ y reconstrucción desde $u$, activando búsqueda lineal cuadrática en Armijo y homotopía corta en $\varepsilon$ ante pasos amortiguados en esquinas.
+   * **Motor numérico y formulación $p \to 1^+$:** selector entre **FreeFEM++ v4.17**, **C++ Nativo AVX2/OpenMP (`double` 64 bits)** y **C++ Nativo AVX2/OpenMP (`dd_real` 106 bits)**, además de elegir entre la formulación capacitaria en $v_p$ y la **formulación directa logarítmica en $u_p$** (con parámetros $\varepsilon_u$ y $p_{\text{switch}}$ para alcanzar $p \to 1.02$ sin colapso por regularización).
 
 4. **Gráficas y Exportación:**
    * Paleta (`turbo`, `viridis`, `plasma`, `inferno`, `magma`, `coolwarm`, `RdYlBu_r`), niveles automáticos o manuales (`u mín`, `u máx`, número de curvas), ángulo del corte 1D y exportación adicional a `.svg` y `.pdf`.
    * El botón **«Actualizar gráficas desde CSV»** regenera las imágenes inmediatamente a partir del último `solution_nodes.csv` sin volver a ejecutar FreeFEM++.
 
-### Panel derecho (6 pestañas de trabajo)
-1. **Previsualización:** Diagrama vectorial SVG de $E_0 \subset \Omega$ (haz clic sobre el lienzo para recolocar el centro de $E_0$), indicador de validez y margen $\partial E_0$–$\partial\Omega$, junto con la Forma de Wulff $\mathcal{W}_\Phi$ y el perfil polar $\Phi(\cos\theta, \sin\theta)$.
-2. **Solución ($u_p$):** Mapa de calor y curvas de nivel a 300 DPI + botones de descarga directa (`solution_nodes.csv`, `solution_tris.csv`, `solution.vtu`, `solver.edp`, `config.json`, `PNG`, `SVG`, `PDF`).
+### Panel derecho (7 pestañas de trabajo)
+1. **Previsualización:** Diagrama vectorial SVG interactivo de $\bigcup_k E_0^{(k)} \subset \Omega$ (haz clic sobre el lienzo para recolocar el centro de la componente activa de $E_0$), indicador de validez y disjunción, Forma de Wulff $\mathcal{W}_\Phi$ y perfil polar $\Phi(\cos\theta, \sin\theta)$.
+2. **Solución ($u_p$):** Mapa de calor y curvas de nivel a 300 DPI (con aviso automático si `Área(Φ(∇v) ≤ ε) >= 10%`) + botones de descarga directa (`solution_nodes.csv`, `solution_tris.csv`, `solution.vtu`, `solver.edp`, `config.json`, `PNG`, `SVG`, `PDF`).
 3. **Mallas:** Comparativa lado a lado entre la triangulación inicial y la malla adaptada final con número de vértices (`nv`) y triángulos (`nt`).
 4. **Corte 1D:** Perfil radial de $u_p$ a lo largo del rayo con origen en el centroide de $E_0$ y ángulo configurado. En discos concéntricos isotrópicos y en coronas de Wulff elípticas (H4) superpone automáticamente la solución exacta analítica (incluida la rama logarítmica en $p = 2$) y el límite IMCF $\log(r_\Phi/r_0)$ reportando `errMax`.
-5. **Consola y Diagnósticos:** Salida estándar de `FreeFem++.exe` en tiempo real, resumen geométrico del IMCF ($P_\Phi(E_0)$, cota exponencial $\max e^{-t}P_\Phi(\{u_p < t\})/P_\Phi(E_0)$, fracción de área con $\Phi(\nabla v) \le \varepsilon$ y violaciones del principio del máximo) y tabla estructurada con fase, $p$, iteraciones, residuo $\max|R_{\text{free}}|$, convergencia, motivo de parada y triángulos.
+5. **Consola y Diagnósticos:** Salida en vivo de FreeFEM++ / C++, resumen geométrico del IMCF ($P_\Phi(E_0)$, cota exponencial $\max e^{-t}P_\Phi(\{u_p < t\})/P_\Phi(E_0)$, área regularizada y violaciones P.M.), tabla estructurada de convergencia por fase y gráfica semilogarítmica `convergence.png` de residuos por iteración.
 6. **Historial y Comparador:** Listado de todas las ejecuciones guardadas en `imcf_studio/runs/` para recargar su configuración o ver sus figuras, y comparador **Run A vs Run B** con escala común de niveles opcional, diferencias de configuración y fila $\Delta(B - A)$.
+7. **Barridos:** Barrido automatizado sobre resolución de malla (`nbnd`), exponente $p$ o regularización $\varepsilon$, generando `sweep_results.csv` y gráfica `log-log` de tasas de convergencia.
 
 ---
 
@@ -110,6 +113,7 @@ powershell -ExecutionPolicy Bypass -File .\imcf_studio\run_app.ps1 -Native
 | `solution_contours.{png,svg,pdf}` | Figura de curvas de nivel y mapa de calor de $u_p$. |
 | `meshes.{png,svg,pdf}` | Comparativa malla inicial vs malla adaptada. |
 | `slice_1d.{png,svg,pdf}` | Perfil 1D radial (y validación analítica si aplica). |
+| `convergence.{png,svg,pdf}` | Historial semilogarítmico de convergencia Newton–Armijo (`[ITER]`). |
 | `wulff_shape.{png,svg,pdf}` | Forma de Wulff $\mathcal{W}_\Phi$ exportada. |
 
 ---
@@ -118,23 +122,31 @@ powershell -ExecutionPolicy Bypass -File .\imcf_studio\run_app.ps1 -Native
 
 ```text
 imcf_studio/
-├── app.py                  # Interfaz NiceGUI, estado reactivo, temas, historial y descargas
+├── app.py                  # Interfaz NiceGUI (7 pestañas, barridos, apagado limpio, multi-E0)
 ├── run_app.bat             # Lanzador Windows (sin restricciones de ExecutionPolicy)
 ├── run_app.ps1             # Lanzador PowerShell alternativo
 ├── requirements.txt        # Dependencias Python
 ├── presets.json            # Presets personalizados guardados por el usuario (creado al guardar)
-├── runs/                   # Carpeta de resultados por ejecución
+├── runs/                   # Carpeta de resultados por ejecución y barridos
+├── cpp_engine/
+│   ├── dd_real.hpp         # Aritmética Double-Double (~106 bits, FMA) sin dependencias externas
+│   ├── sparse_ldlt.hpp     # Permutación RCM + factorización skyline LDL^T en double/dd_real
+│   ├── anisotropy.hpp      # Evaluadores templatizados (isotrópica, elíptica, cristalina L^q)
+│   ├── imcf_cpp_solver.cpp # Ensamblado OpenMP + Newton-Armijo + homotopía epsilon
+│   ├── build_msvc.bat      # Compilación MSVC x64 (/O2 /std:c++17 /arch:AVX2 /openmp)
+│   └── CMakeLists.txt      # Configuración CMake portable
 └── core/
     ├── __init__.py
-    ├── models.py           # Dataclasses tipadas + normalización de SolverConfig
+    ├── models.py           # Dataclasses tipadas + SolverConfig(backend, formulation) + e0_extra
     ├── safe_expr.py        # Analizador AST seguro (sin eval) y emisor C++ para FreeFEM++
-    ├── geometry.py         # Muestreo 2D, validación E_0 ⊂ Ω y generación de bordes FreeFEM++
-    ├── anisotropy.py       # Validación AST+SymPy, Wulff y generación evalAniso(...) (sim./asim.)
-    ├── edp_generator.py    # Plantilla solver.edp (P1/P0, Moser, Armijo, adaptmesh [uAdapt, v], CSV/VTK)
-    ├── diagnostics.py      # Perímetro anisótropo P_Phi({u_p < t}) y diagnósticos de regularización
-    ├── plotting.py         # Renderizado thread-safe 300 DPI (PNG/SVG/PDF) desde CSV
-    ├── runner.py           # Ejecución asíncrona de FreeFem++.exe y parser de diagnósticos
-    └── presets.py          # 7 presets integrados (incl. Corona de Wulff H4), JSON y historial
+    ├── geometry.py         # Muestreo 2D, validación multi-E0 disjunta y generación de bordes
+    ├── anisotropy.py       # Validación AST+SymPy, Wulff, evalAniso y snippets C++ inline
+    ├── edp_generator.py    # Plantillas solver.edp (v_p + u_direct) y mesh_only/adapt_only para C++
+    ├── diagnostics.py      # Perímetro anisótropo P_Phi({u_p < t}) (suma sobre E_0) y reg.
+    ├── plotting.py         # Renderizado 300 DPI (solución, mallas, corte 1D, convergencia, Wulff)
+    ├── runner.py           # Pipeline híbrido FreeFEM++ / C++, parser [ITER]/[DIAG] y VTU ASCII
+    ├── sweep.py            # Barridos automatizados de convergencia en (h, p, epsilon)
+    └── presets.py          # 8 presets integrados (incl. Corona H4 y multi-E0), JSON y historial
 ```
 
 ---

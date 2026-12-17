@@ -290,54 +290,119 @@ def sample_shape(shape: ShapeConfig, n_pts: int = 360) -> np.ndarray:
     raise ValueError(f"Tipo de forma desconocido: {kind}")
 
 
+def validate_geometry_multi(
+    omega: ShapeConfig,
+    e0_list: list[ShapeConfig],
+    min_clearance_req: float = 0.02,
+) -> tuple[bool, str, float, np.ndarray, list[np.ndarray]]:
+    """Validate Omega and 1+ interior obstacle components E_0 = U_k E_0^(k)."""
+    if not e0_list:
+        return False, "Debe haber al menos una componente en E₀.", 0.0, np.empty((0, 2)), []
+    try:
+        omega_pts = sample_shape(omega, n_pts=360)
+    except Exception as exc:
+        return False, f"Dominio exterior Ω inválido: {exc}", 0.0, np.empty((0, 2)), []
+
+    omega_poly = _get_ccw_polygon_vertices(omega) if omega.kind in {"rectangle", "polygon", "vertices"} else omega_pts
+    diam = max(float(np.ptp(omega_poly[:, 0])), float(np.ptp(omega_poly[:, 1])), 1e-6)
+    eff_req = min_clearance_req * min(1.0, diam / 4.0)
+
+    e0_pts_list: list[np.ndarray] = []
+    e0_polys: list[np.ndarray] = []
+    min_clearance = float("inf")
+
+    for k, comp in enumerate(e0_list):
+        tag = "E₀" if len(e0_list) == 1 else f"E₀[{k + 1}]"
+        try:
+            pts = sample_shape(comp, n_pts=240)
+        except Exception as exc:
+            return False, f"Obstáculo interior {tag} inválido: {exc}", 0.0, omega_pts, e0_pts_list
+        e0_pts_list.append(pts)
+        poly = _get_ccw_polygon_vertices(comp) if comp.kind in {"rectangle", "polygon", "vertices"} else pts
+        e0_polys.append(poly)
+
+        if not bool(np.all(_points_in_polygon(poly, omega_poly))):
+            return False, f"{tag} sobresale o toca el exterior de Ω ({tag} ⊄ Ω).", 0.0, omega_pts, e0_pts_list
+
+        d1 = _min_point_to_polygon_distance(poly, omega_poly)
+        d2 = _min_point_to_polygon_distance(omega_poly, poly)
+        clr = min(d1, d2)
+        min_clearance = min(min_clearance, clr)
+
+        for i in range(len(poly)):
+            p1 = poly[i]
+            p2 = poly[(i + 1) % len(poly)]
+            for j in range(len(omega_poly)):
+                q1 = omega_poly[j]
+                q2 = omega_poly[(j + 1) % len(omega_poly)]
+                if _segments_intersect(p1, p2, q1, q2):
+                    return False, f"Las fronteras ∂{tag} y ∂Ω se cruzan.", 0.0, omega_pts, e0_pts_list
+
+        if clr <= eff_req:
+            return (
+                False,
+                f"Margen insuficiente entre ∂{tag} y ∂Ω ({clr:.4f} ≤ {eff_req:.4f}).",
+                clr,
+                omega_pts,
+                e0_pts_list,
+            )
+
+    for a_idx in range(len(e0_polys)):
+        pa = e0_polys[a_idx]
+        for b_idx in range(a_idx + 1, len(e0_polys)):
+            pb = e0_polys[b_idx]
+            if bool(np.any(_points_in_polygon(pa, pb))) or bool(np.any(_points_in_polygon(pb, pa))):
+                return (
+                    False,
+                    f"Los obstáculos E₀[{a_idx + 1}] y E₀[{b_idx + 1}] se solapan o anidan.",
+                    0.0,
+                    omega_pts,
+                    e0_pts_list,
+                )
+            for i in range(len(pa)):
+                p1, p2 = pa[i], pa[(i + 1) % len(pa)]
+                for j in range(len(pb)):
+                    if _segments_intersect(p1, p2, pb[j], pb[(j + 1) % len(pb)]):
+                        return (
+                            False,
+                            f"Las fronteras de E₀[{a_idx + 1}] y E₀[{b_idx + 1}] se cruzan.",
+                            0.0,
+                            omega_pts,
+                            e0_pts_list,
+                        )
+            dab = min(_min_point_to_polygon_distance(pa, pb), _min_point_to_polygon_distance(pb, pa))
+            min_clearance = min(min_clearance, dab)
+            if dab <= eff_req:
+                return (
+                    False,
+                    f"Margen insuficiente entre E₀[{a_idx + 1}] y E₀[{b_idx + 1}] ({dab:.4f} ≤ {eff_req:.4f}).",
+                    dab,
+                    omega_pts,
+                    e0_pts_list,
+                )
+
+    if not math.isfinite(min_clearance):
+        min_clearance = 0.0
+    n_comp = len(e0_list)
+    msg = (
+        f"Geometría válida (margen mínimo ∂E₀–∂Ω = {min_clearance:.4f})."
+        if n_comp == 1
+        else f"Geometría válida ({n_comp} obstáculos E₀, margen mínimo = {min_clearance:.4f})."
+    )
+    return True, msg, min_clearance, omega_pts, e0_pts_list
+
+
 def validate_geometry(
     omega: ShapeConfig,
     e0: ShapeConfig,
     min_clearance_req: float = 0.02,
+    e0_extra: list[ShapeConfig] | None = None,
 ) -> tuple[bool, str, float, np.ndarray, np.ndarray]:
-    """Validate that E_0 and Omega are well-defined and E_0 is strictly inside Omega."""
-    try:
-        omega_pts = sample_shape(omega, n_pts=360)
-    except Exception as exc:
-        return False, f"Dominio exterior Ω inválido: {exc}", 0.0, np.empty((0, 2)), np.empty((0, 2))
-
-    try:
-        e0_pts = sample_shape(e0, n_pts=240)
-    except Exception as exc:
-        return False, f"Obstáculo interior E₀ inválido: {exc}", 0.0, omega_pts, np.empty((0, 2))
-
-    omega_poly = _get_ccw_polygon_vertices(omega) if omega.kind in {"rectangle", "polygon", "vertices"} else omega_pts
-    e0_poly = _get_ccw_polygon_vertices(e0) if e0.kind in {"rectangle", "polygon", "vertices"} else e0_pts
-
-    inside = _points_in_polygon(e0_poly, omega_poly)
-    if not bool(np.all(inside)):
-        return False, "E₀ sobresale o toca el exterior de Ω (E₀ ⊄ Ω).", 0.0, omega_pts, e0_pts
-
-    d1 = _min_point_to_polygon_distance(e0_poly, omega_poly)
-    d2 = _min_point_to_polygon_distance(omega_poly, e0_poly)
-    clearance = min(d1, d2)
-
-    for i in range(len(e0_poly)):
-        p1 = e0_poly[i]
-        p2 = e0_poly[(i + 1) % len(e0_poly)]
-        for j in range(len(omega_poly)):
-            q1 = omega_poly[j]
-            q2 = omega_poly[(j + 1) % len(omega_poly)]
-            if _segments_intersect(p1, p2, q1, q2):
-                return False, "Las fronteras ∂E₀ y ∂Ω se cruzan.", 0.0, omega_pts, e0_pts
-
-    diam = max(float(np.ptp(omega_poly[:, 0])), float(np.ptp(omega_poly[:, 1])), 1e-6)
-    eff_req = min_clearance_req * min(1.0, diam / 4.0)
-    if clearance <= eff_req:
-        return (
-            False,
-            f"Margen insuficiente entre ∂E₀ y ∂Ω ({clearance:.4f} ≤ {eff_req:.4f}).",
-            clearance,
-            omega_pts,
-            e0_pts,
-        )
-
-    return True, f"Geometría válida (margen mínimo ∂E₀–∂Ω = {clearance:.4f}).", clearance, omega_pts, e0_pts
+    """Validate that E_0 (and optional e0_extra) and Omega are valid and strictly disjoint."""
+    comps = [e0, *(e0_extra or [])]
+    ok, msg, clr, om_pts, e0_list = validate_geometry_multi(omega, comps, min_clearance_req=min_clearance_req)
+    first_pts = e0_list[0] if e0_list else np.empty((0, 2))
+    return ok, msg, clr, om_pts, first_pts
 
 
 def shape_to_freefem_borders(

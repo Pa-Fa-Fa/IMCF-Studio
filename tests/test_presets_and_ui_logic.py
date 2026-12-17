@@ -51,7 +51,7 @@ def test_all_builtin_preset_transitions_are_exact() -> None:
         return ctx[name]
 
     presets = builtin_presets()
-    assert len(presets) == 7
+    assert len(presets) == 8
 
     shape_keys = (
         "kind_sel cx_in cy_in r_in rx_in ry_in w_in h_in "
@@ -64,7 +64,8 @@ def test_all_builtin_preset_transitions_are_exact() -> None:
         "solver": (
             "on_solver_change",
             "p_str_in eps_in tol_in max_it_in nbnd_in ninn_in "
-            "ad_pass_in ad_err_in ad_hmin_in ad_hmax_in ad_nbvx_in",
+            "ad_pass_in ad_err_in ad_hmin_in ad_hmax_in ad_nbvx_in "
+            "backend_sel form_sel u_eps_in u_swp_in",
         ),
         "plot": ("on_plot_change", "cmap_in auto_lvl_sw tmin_in tmax_in nc_in slice_ang_in svg_sw pdf_sw"),
     }
@@ -115,6 +116,8 @@ def test_all_builtin_preset_transitions_are_exact() -> None:
                     an_th=_FakeControl(None),
                     an_expr=_FakeControl(None),
                     lvl_row=_FakeControl(None),
+                    u_mode_row=_FakeControl(None),
+                    sync_solver_vis=lambda: None,
                     solver_warn_lbl=type("L", (), {"set_text": lambda *_: None})(),
                     geom_badge=type("L", (), {"set_text": lambda *_: None, "classes": lambda *_, **__: None})(),
                 )

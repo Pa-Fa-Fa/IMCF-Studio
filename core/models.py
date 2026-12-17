@@ -97,6 +97,10 @@ class SolverConfig:
     adapt_hmin: float = 0.003
     adapt_hmax: float = 0.10
     adapt_nbvx: int = 25000
+    backend: str = "freefem"
+    formulation: str = "v_p"
+    u_eps: float = 1e-4
+    u_switch_p: float = 1.15
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -129,6 +133,18 @@ class SolverConfig:
             raise ValueError("adapt_hmin debe ser > 0.")
         if not math.isfinite(adapt_hmax) or adapt_hmax <= adapt_hmin:
             raise ValueError(f"adapt_hmax ({adapt_hmax}) debe ser estrictamente mayor que adapt_hmin ({adapt_hmin}).")
+        backend = str(self.backend or "freefem").strip()
+        if backend not in {"freefem", "cpp_double", "cpp_dd"}:
+            raise ValueError(f"Motor numérico no reconocido: {backend}")
+        formulation = str(self.formulation or "v_p").strip()
+        if formulation not in {"v_p", "u_direct"}:
+            raise ValueError(f"Formulación no reconocida: {formulation}")
+        u_eps = float(self.u_eps)
+        if not math.isfinite(u_eps) or u_eps <= 0.0:
+            raise ValueError("La regularización ε_u en modo u_p debe ser finita y > 0.")
+        u_switch_p = float(self.u_switch_p)
+        if not math.isfinite(u_switch_p) or not (1.0 < u_switch_p <= 2.0):
+            raise ValueError("p de conmutación u_switch_p debe estar en (1, 2].")
         return SolverConfig(
             p_list=p_norm,
             eps=eps,
@@ -141,6 +157,10 @@ class SolverConfig:
             adapt_hmin=adapt_hmin,
             adapt_hmax=adapt_hmax,
             adapt_nbvx=adapt_nbvx,
+            backend=backend,
+            formulation=formulation,
+            u_eps=u_eps,
+            u_switch_p=u_switch_p,
         )
 
 
@@ -177,15 +197,21 @@ class RunConfig:
     e0: ShapeConfig = field(
         default_factory=lambda: ShapeConfig(kind="disk", cx=0.0, cy=0.0, r=0.5)
     )
+    e0_extra: list[ShapeConfig] = field(default_factory=list)
     aniso: AnisoConfig = field(default_factory=lambda: AnisoConfig(kind="isotropic"))
     solver: SolverConfig = field(default_factory=SolverConfig)
     plot: PlotConfig = field(default_factory=PlotConfig)
+
+    def all_e0(self) -> list[ShapeConfig]:
+        """Return ordered list of all interior obstacle components [e0, *e0_extra]."""
+        return [self.e0, *self.e0_extra]
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "omega": self.omega.to_dict(),
             "e0": self.e0.to_dict(),
+            "e0_extra": [s.to_dict() for s in self.e0_extra],
             "aniso": self.aniso.to_dict(),
             "solver": self.solver.to_dict(),
             "plot": self.plot.to_dict(),
@@ -193,10 +219,13 @@ class RunConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RunConfig:
+        raw_extra = data.get("e0_extra") or []
+        extra = [ShapeConfig.from_dict(item) for item in raw_extra if isinstance(item, dict)]
         return cls(
             name=str(data.get("name", "Custom Run")),
             omega=ShapeConfig.from_dict(data.get("omega", {})),
             e0=ShapeConfig.from_dict(data.get("e0", {})),
+            e0_extra=extra,
             aniso=AnisoConfig.from_dict(data.get("aniso", {})),
             solver=SolverConfig.from_dict(data.get("solver", {})),
             plot=PlotConfig.from_dict(data.get("plot", {})),
